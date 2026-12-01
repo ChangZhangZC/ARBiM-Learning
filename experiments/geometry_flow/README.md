@@ -67,6 +67,16 @@ observations still expose continuous gripper values during runtime testing.
 It records NLL and timing and does not change policy actions. Optional synchronized recording is described below.
 Check actual checkpoint and rollout config paths before running.
 
+Flow checkpoint selection: set `training.save_checkpoint: best` (default;
+minimum expert validation NLL independently for each arm) or `last` (both
+arms at the final epoch) in the training YAML. Validation and metrics are
+still computed in both modes. Eval automatically loads a complete
+`best_left.pt` / `best_right.pt` pair, otherwise a complete
+`last_left.pt` / `last_right.pt` pair; it never mixes modes. If both
+complete pairs exist, best takes precedence. The chosen mode is printed
+and recorded in `run_config.json` as `flow_checkpoint`. Use a separate
+training output directory for each run.
+
 ## Optional live MuJoCo monitor
 
 Run with the existing rollout config (env.headless: false) and a new output directory:

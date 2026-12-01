@@ -26,11 +26,23 @@ class WindowHistory:
             return None
         return [np.stack(items)[None] for items in zip(*self.frames)]
 
+def resolve_checkpoint_mode(model_dir):
+    """Choose one complete pair, preferring best for backward compatibility."""
+    path=Path(model_dir)
+    for mode in ("best","last"):
+        if all((path/f"{mode}_{side}.pt").is_file() for side in SIDES):
+            return mode
+    raise FileNotFoundError(
+        f"No complete Flow checkpoint pair in {path}: expected "
+        "best_left.pt and best_right.pt, or last_left.pt and last_right.pt"
+    )
+
 class GeometryMonitor:
     def __init__(self, model_dir, device, da3_device=None, *, capture=False):
         self.capture = capture
         self.last_sample = None
         path=Path(model_dir)
+        self.checkpoint_mode=resolve_checkpoint_mode(path)
         self.contract=read_json(path/"contract.json")
         self.meta=self.contract["feature_meta"]
         self.expert=self.meta["expert"]
@@ -41,7 +53,7 @@ class GeometryMonitor:
         self.model=BimanualFlow(tc["window_size"],self.meta["feature_dim"],
                                 self.meta["state_dim"],self.contract["flow"]).to(device).eval()
         for side in SIDES:
-            self.model.flows[side].load_state_dict(torch.load(path/f"best_{side}.pt",map_location=device,weights_only=True))
+            self.model.flows[side].load_state_dict(torch.load(path/f"{self.checkpoint_mode}_{side}.pt",map_location=device,weights_only=True))
         self.encoder=DepthEncoder(device)
         self.depth=DepthEstimator({"model":self.expert["da3_model"],"device":da3_device or device})
     def reset(self):

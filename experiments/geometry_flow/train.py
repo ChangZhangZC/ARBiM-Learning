@@ -33,6 +33,9 @@ def run_epoch(model,loader,device,optimizers=None):
 
 def train(cfg):
     d,tc,tr=cfg["data"],cfg["temporal"],cfg["training"]
+    save_checkpoint=tr.get("save_checkpoint","best")
+    if save_checkpoint not in ("best","last"):
+        raise ValueError("training.save_checkpoint must be best or last")
     torch.manual_seed(d["seed"])
     np.random.seed(d["seed"])
     trainset=GeometryDataset(d["feature_root"],tc,"train")
@@ -60,7 +63,10 @@ def train(cfg):
             for s in opts:
                 if val_loss[s] < best[s]:
                     best[s]=val_loss[s]
-                    torch.save(model.flows[s].state_dict(),out/f"best_{s}.pt")
+                    if save_checkpoint == "best":
+                        torch.save(model.flows[s].state_dict(),out/f"best_{s}.pt")
+                if save_checkpoint == "last" and epoch == tr["epochs"]:
+                    torch.save(model.flows[s].state_dict(),out/f"last_{s}.pt")
             row={"epoch":epoch,"train_nll":train_loss,"val_nll":val_loss}
             log.write(json.dumps(row,allow_nan=False)+"\n")
             log.flush()
