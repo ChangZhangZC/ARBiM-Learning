@@ -52,6 +52,7 @@ def main():
     cfg=load_config(args.rollout_config)
     ec,pc,rc=(cfg[k] for k in ("env","policy","rollout"))
     monitor=GeometryMonitor(args.model_dir,args.device,cfg["da3"]["device"],capture=args.live_view or args.record_video)
+    print(f"[FLOW] checkpoint={monitor.checkpoint_mode}",flush=True)
     tc=monitor.contract["temporal"]
     if rc["execute_steps"]!=tc["sampling_stride"] or ec["frequency"]!=tc["rollout_frequency"]:
         raise ValueError("Rollout timing differs from trained Flow contract")
@@ -82,6 +83,7 @@ def main():
     write_json(out/"run_config.json",{"rollout":cfg,"model_contract":monitor.contract,
                                       "model_dir":str(Path(args.model_dir).resolve()),
                                       "checkpoint":args.checkpoint or pc["checkpoint_path"],
+                                      "flow_checkpoint":monitor.checkpoint_mode,
                                       "monitor_binarize_state_gripper":False,"live_view":args.live_view,"record_video":args.record_video,
                                       "render_backend_env":{"MUJOCO_GL":os.environ.get("MUJOCO_GL"),
                                                             "PYOPENGL_PLATFORM":os.environ.get("PYOPENGL_PLATFORM")}})
