@@ -27,7 +27,7 @@ def read_points(cfg, ref, episode):
 
 
 def canonical_reference(calibration, ref):
-    """Episode-balanced reference template, from calibration anchors only."""
+    """Episode-balanced calibration template; only fitting anchors determine coefficients."""
     return {side:np.median(np.stack([
         np.median(ep[side]["raw"],axis=0) for ep in calibration
     ]),axis=0) for side in SIDES}
@@ -185,6 +185,8 @@ def preview_comparison(cfg, ref, data, preview_ids, times, output, has_norm):
                 a,b=item["coeff"][i] if has_norm else (np.nan,np.nan)
                 aligned=a*raw+b if np.isfinite([a,b]).all() else None
                 rgb=rgb_frame(datasets[ep],meta,side,i)
+                if not np.isfinite(raw).all() or (aligned is not None and not np.isfinite(aligned).all()):
+                    raise ValueError(f"Nonfinite preview map: {ep}/{side}/{i}")
                 frames.append((ep,i,clock[i],rgb,raw,aligned))
                 rows.append({"side":side,"requested_time_s":float(t),"episode":ep,"frame":i,
                              "actual_time_s":float(clock[i]),"aligned_valid":bool(aligned is not None)})
@@ -247,7 +249,17 @@ def analyze(cfg, ids, references, output, *, normalization="raw", calibration_id
         raise FileExistsError(output)
     data={ep:read_points(cfg,ref,ep) for ep in ids}
     calibration_ids=list(calibration_ids or [])
+    if len(set(calibration_ids))!=len(calibration_ids):
+        raise ValueError("Duplicate calibration episodes")
     calibration=[data[ep] if ep in data else read_points(cfg,ref,ep) for ep in calibration_ids]
+    # A fixed patch must refer to the same camera view and pixel footprint.
+    for ep_data in list(data.values())+calibration:
+        for side in SIDES:
+            first=data[ids[0]][side]
+            other=ep_data[side]
+            if (other["shape"]!=first["shape"]
+                    or other["meta"]["rgb_shapes"][side]!=first["meta"]["rgb_shapes"][side]):
+                raise ValueError(f"{side}: incompatible RGB/depth image shape across episodes")
     canonical=canonical_reference(calibration,ref) if calibration else {}
     if has_norm:
         for side in SIDES:
@@ -268,6 +280,7 @@ def analyze(cfg, ids, references, output, *, normalization="raw", calibration_id
              "calibration_overlap":sorted(set(ids)&set(calibration_ids)),"min_gap":min_gap,
              "canonical":{s:{p[1]:float(canonical[s][i]) for i,p in enumerate(data[ids[0]][s]["points"])}
                           for s in canonical},
+             "diagnostic_reference":"calibration template" if canonical else "episode frame 0",
              "note":"Relative depth only. Probe pixels are not verified physical correspondences. "
                     "Overlap is descriptive, not independent validation. Invalid fits are missing, not replaced.",
              "episodes_by_side":{}}
