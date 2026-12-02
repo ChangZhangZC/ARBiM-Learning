@@ -10,8 +10,15 @@ from .depth_encoder import DepthEncoder
 from .episode_selection import resolve_episode_ids
 
 def split_episodes(ids, ratio, seed):
-    if len(ids) < 2 or not 0 < ratio < 1:
-        raise ValueError("At least two episodes and 0 < val_ratio < 1 required")
+    if (type(ratio) not in (int, float) or not np.isfinite(ratio)
+            or not 0 <= ratio < 1):
+        raise ValueError("val_ratio must be in [0, 1)")
+    if not ids:
+        raise ValueError("At least one episode required")
+    if ratio == 0:
+        return sorted(ids), []
+    if len(ids) < 2:
+        raise ValueError("At least two episodes required for validation")
     rng = np.random.default_rng(seed)
     n = min(len(ids)-1, max(1, round(len(ids)*ratio)))
     val = sorted(int(i) for i in rng.choice(ids,n,replace=False))
@@ -92,7 +99,7 @@ def extract(cfg):
         q = np.concatenate([np.load(temp/f"episode_{ep:06d}"/"joint_state.npy") for ep in train])
         params["joint_mean"],params["joint_std"] = stats(q)
         np.savez(temp/"preprocess.npz",**params)
-        write_json(temp/"meta.json",{"train_ids":train,"val_ids":val,"expert":meta0,
+        write_json(temp/"meta.json",{"train_ids":train,"val_ids":val,"val_ratio":data["val_ratio"],"expert":meta0,
                   "roi":enc["roi"],"feature_dim":enc["feature_dim"],"state_dim":q.shape[1],
                   "encoder":"resnet18_IMAGENET1K_V1_pool2x2","depth_transform":"raw_imagenet_fixed"})
         temp.rename(target)
