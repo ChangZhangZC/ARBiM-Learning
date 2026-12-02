@@ -137,7 +137,7 @@ def aligned_coefficients(raw, canonical, mode, min_gap=1e-3):
     if mode == "shift":
         a, b = 1., y[0]-x[0]
     elif mode == "scale":
-        if abs(x[0]) <= min_gap*max(np.max(np.abs(x)), 1e-12):
+        if abs(x[0]) <= min_gap*max(np.max(np.abs(x)), np.max(np.abs(y)), 1e-12):
             raise ValueError("Single anchor near zero")
         a, b = y[0]/x[0], 0.
     elif mode in ("two", "affine"):
