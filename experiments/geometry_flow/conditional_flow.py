@@ -29,12 +29,20 @@ class BimanualFlow(nn.Module):
         self.t,self.feature_dim,self.state_dim=t,feature_dim,state_dim
         self.flows=nn.ModuleDict({s:build_flow(t*feature_dim,t*state_dim,cfg)
                                   for s in ("left","right")})
-    def scores(self,left,right,joint):
+    def scores(self,left,right,joint, *, active_sides=None):
         if joint.ndim != 3 or joint.shape[1:] != (self.t,self.state_dim):
             raise ValueError("Unexpected joint window shape")
         context=joint.flatten(1)
         result={}
+        if active_sides is None:
+            active_sides = ("left", "right")
+        active_sides = tuple(active_sides)
+        if (not active_sides or len(set(active_sides)) != len(active_sides)
+                or any(side not in self.flows for side in active_sides)):
+            raise ValueError("Invalid active Flow sides")
         for side,x in (("left",left),("right",right)):
+            if side not in active_sides:
+                continue
             if x.shape != (len(joint),self.t,self.feature_dim):
                 raise ValueError("Unexpected geometry window shape")
             result[side]=-self.flows[side].log_prob(x.flatten(1),context=context)
