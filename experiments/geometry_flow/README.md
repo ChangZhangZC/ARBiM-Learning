@@ -167,3 +167,34 @@ All output directories are non-overwriting. Use new paths for reruns.
 Check actual expert joint ordering, camera mapping, state gripper convention,
 FPS, raw depth range and runtime compatibility in integration testing.
 The initial 5–10 episodes are for smoke testing, not performance claims.
+
+### Independent arm training and optional validation
+
+`training.epochs` accepts a positive integer (both arms) or a mapping:
+
+```yaml
+data:
+  val_ratio: 0.0
+training:
+  epochs:
+    left: 100
+    right: 200
+  save_checkpoint: last
+```
+
+The values above are examples, not recommended training hyperparameters. Both
+arms share the training loader, but each stops its forward, backward and
+optimizer updates at its own epoch budget. Validation (when enabled) and
+best checkpoint selection also stop independently. In `last` mode each arm
+is saved at its own final epoch. Inactive arm metrics are JSON null.
+
+`val_ratio: 0` assigns all selected successful expert episodes to training,
+fits PCA and standardizers on that training set, skips creation of the
+validation dataset/loader and emits no validation metrics or best validation
+summary. It requires `save_checkpoint: last`; `best` is rejected, not silently
+redefined as training NLL. Positive ratios retain the existing behavior.
+Changing the split requires a fresh feature_root and rerunning
+extract_features (not generate_depth); existing depth caches remain reusable.
+The trainer checks the configured ratio against the cached split. This is
+not a substitute for independent rollout evaluation and threshold calibration.
+Model checkpoint names and detector loading remain unchanged.
