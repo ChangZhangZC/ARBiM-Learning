@@ -17,10 +17,11 @@ def read_points(cfg, ref, episode):
     for side in SIDES:
         points = points_for(ref, side)
         raw = np.empty((len(time),len(points)),dtype=np.float64)
-        for j, (_, _, uv) in enumerate(points):
+        for _, _, uv in points:
             patch_bounds(uv,depths[side].shape[1:],ref["patch_size"])
-            for i, d in enumerate(depths[side]):
-                raw[i,j] = point_depth(d,uv,ref["patch_size"])
+        for i,d in enumerate(depths[side]):
+            for j,(_,_,uv) in enumerate(points):
+                raw[i,j]=point_depth(d,uv,ref["patch_size"])
         result[side] = {"raw":raw, "time":time, "points":points,
                         "shape":list(depths[side].shape[1:]), "meta":meta}
     return result
@@ -288,7 +289,7 @@ def analyze(cfg, ids, references, output, *, normalization="raw", calibration_id
         pw,sw,aw=csv.writer(pf),csv.writer(sf),csv.writer(af)
         pw.writerow(["episode","side","frame","time_s","role","point","used_for_fit","raw","normalized","raw_delta_t0","normalized_delta_t0"])
         sw.writerow(["episode","side","frame","time_s","point_i","point_j","raw_j_minus_i","normalized_j_minus_i"])
-        aw.writerow(["episode","side","frame","time_s","diagnostic_scale","diagnostic_shift","diagnostic_error","applied_scale","applied_shift","fit_rmse","check_rmse","alignment_error"])
+        aw.writerow(["episode","side","frame","time_s","diagnostic_scale","diagnostic_shift","diagnostic_fit_rmse","diagnostic_check_rmse","diagnostic_error","applied_scale","applied_shift","fit_rmse","raw_check_rmse","check_rmse","alignment_error"])
         for ep in ids:
             summary["episodes_by_side"][str(ep)]={}
             for side in SIDES:
@@ -306,6 +307,7 @@ def analyze(cfg, ids, references, output, *, normalization="raw", calibration_id
                     fit=[]
                 item.update(normalized=aligned,coeff=coeff)
                 diagnostic=np.full_like(coeff,np.nan)
+                residuals=np.full((len(time),5),np.nan)
                 for i,t in enumerate(time):
                     # Diagnostic affine fit uses anchors only, independently of normalization mode.
                     da,db,de=np.nan,np.nan,""
@@ -318,7 +320,12 @@ def analyze(cfg, ids, references, output, *, normalization="raw", calibration_id
                     a,b=coeff[i]
                     fit_rmse=np.sqrt(np.mean((aligned[i,fit]-target[fit])**2)) if fit and np.isfinite(a) else np.nan
                     check_rmse=np.sqrt(np.mean((aligned[i,checks]-target[checks])**2)) if checks and np.isfinite(a) else np.nan
-                    aw.writerow([ep,side,i,float(t),num(da),num(db),de,num(a),num(b),num(fit_rmse),num(check_rmse),errors[i]])
+                    diagnostic_fit=np.sqrt(np.mean((da*raw[i,anchors]+db-target[anchors])**2)) if np.isfinite(da) else np.nan
+                    diagnostic_check=np.sqrt(np.mean((da*raw[i,checks]+db-target[checks])**2)) if checks and np.isfinite(da) else np.nan
+                    raw_check=np.sqrt(np.mean((raw[i,checks]-target[checks])**2)) if checks else np.nan
+                    residuals[i]=diagnostic_fit,diagnostic_check,raw_check,fit_rmse,check_rmse
+                    aw.writerow([ep,side,i,float(t),num(da),num(db),num(diagnostic_fit),num(diagnostic_check),de,
+                                 num(a),num(b),num(fit_rmse),num(raw_check),num(check_rmse),errors[i]])
                     for j,(role,name,_) in enumerate(points):
                         pw.writerow([ep,side,i,float(t),role,name,j in fit,num(raw[i,j]),num(aligned[i,j]),
                                      num(raw[i,j]-raw[0,j]),num(aligned[i,j]-aligned[0,j])])
@@ -333,7 +340,7 @@ def analyze(cfg, ids, references, output, *, normalization="raw", calibration_id
                 plot_intra(output/"intra_episode"/f"episode_{ep:06d}_{side}.png",
                            ep,side,item,aligned if has_norm else None)
                 import matplotlib.pyplot as plt
-                fig,axes=plt.subplots(2,1,figsize=(8,5),sharex=True)
+                fig,axes=plt.subplots(3,1,figsize=(9,7),sharex=True)
                 for j,label in enumerate(("Scale a","Shift b")):
                     axes[j].plot(time,diagnostic[:,j],label="Diagnostic affine",color="gray")
                     if has_norm:
@@ -341,6 +348,14 @@ def analyze(cfg, ids, references, output, *, normalization="raw", calibration_id
                     axes[j].set_ylabel(label)
                     axes[j].grid(alpha=.2)
                     axes[j].legend()
+                for j,label in enumerate(("Diagnostic anchor fit","Diagnostic held-out check","Raw held-out check",
+                                          "Applied anchor fit","Applied held-out check")):
+                    if j>=3 and not has_norm:
+                        continue
+                    axes[2].plot(time,residuals[:,j],label=label)
+                axes[2].set_ylabel("Point residual RMSE")
+                axes[2].grid(alpha=.2)
+                axes[2].legend(fontsize=7,ncol=2)
                 axes[-1].set_xlabel("Elapsed time (s)")
                 fig.suptitle(f"Episode {ep} | {side} | reference: {'calibration' if canonical else 'frame 0'}")
                 fig.tight_layout()
