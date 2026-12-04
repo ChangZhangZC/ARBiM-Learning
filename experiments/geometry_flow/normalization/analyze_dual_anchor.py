@@ -91,13 +91,17 @@ def plot_inter(path, side, data, label, value, gap_ref, is_delta=False):
     plt.close(fig)
 
 
-def plot_validity(path, ep, side, item, gap_ref, ratio):
+def plot_validity(path, ep, side, item, gap_ref, ratio, *, unrestricted=False):
     import matplotlib.pyplot as plt
     t=item["time"]; gap=item["gap"]; valid=item["valid"]
     fig,axes=plt.subplots(3,1,figsize=(10,7),sharex=True)
     axes[0].plot(t,gap,label="a2-a1")
-    axes[0].axhline(gap_ref,ls="--",label="Reference gap")
-    axes[0].axhline(max(1e-8,gap_ref*ratio),ls=":",color="red",label="Minimum valid gap")
+    if unrestricted:
+        axes[0].axhline(0,ls=":",color="red",label="Zero gap (undefined)")
+        axes[0].axhline(gap_ref,ls="--",label="Display-only gap magnitude")
+    else:
+        axes[0].axhline(gap_ref,ls="--",label="Reference gap")
+        axes[0].axhline(max(1e-8,gap_ref*ratio),ls=":",color="red",label="Minimum valid gap")
     axes[0].scatter(t[~valid],gap[~valid],s=9,c="red",label="Invalid")
     axes[0].set_ylabel("Raw gap"); axes[0].legend()
     axes[1].plot(t,item["coeff"][:,0],label="a=1/gap")
@@ -106,7 +110,7 @@ def plot_validity(path, ep, side, item, gap_ref, ratio):
     axes[2].set_ylabel("Shift"); axes[2].legend()
     axes[2].set_xlabel("Elapsed time (s)")
     for ax in axes: ax.grid(alpha=.2)
-    fig.suptitle(f"{side} | episode {ep} | invalid {np.mean(~valid):.1%}")
+    fig.suptitle(f"{side} | episode {ep} | invalid {np.mean(~valid):.1%} | negative gap {np.mean(gap<0):.1%}")
     fig.tight_layout(); fig.savefig(path,dpi=120); plt.close(fig)
 
 
@@ -183,7 +187,7 @@ def preview_comparison(cfg, ref, data, preview_ids, times, output, has_norm):
 
 
 def analyze(cfg, ids, references, output, *, gap_reference_ids=None, min_gap_ratio=.3,
-            preview_ids=(), probe_times=None):
+            preview_ids=(), probe_times=None, unrestricted=False):
     import matplotlib
     matplotlib.use("Agg")
     ref=validate_pair(references)
@@ -191,7 +195,7 @@ def analyze(cfg, ids, references, output, *, gap_reference_ids=None, min_gap_rat
     refs=list(ids if gap_reference_ids is None else gap_reference_ids)
     if not ids or not refs or len(set(ids))!=len(ids) or len(set(refs))!=len(refs):
         raise ValueError("Unique nonempty analysis and gap-reference episode IDs required")
-    if not np.isfinite(min_gap_ratio) or not 0<min_gap_ratio<=1:
+    if not unrestricted and (not np.isfinite(min_gap_ratio) or not 0<min_gap_ratio<=1):
         raise ValueError("min_gap_ratio must be in (0,1]")
     if not set(preview_ids).issubset(ids):
         raise ValueError("Preview IDs must belong to analysis set")
@@ -205,7 +209,7 @@ def analyze(cfg, ids, references, output, *, gap_reference_ids=None, min_gap_rat
             if (item[side]["shape"]!=first["shape"] or
                 item[side]["meta"]["rgb_shapes"][side]!=first["meta"]["rgb_shapes"][side]):
                 raise ValueError(f"Image shape differs: {ep}/{side}")
-    gaps={side:reference_gap([data[ep][side]["raw"] for ep in refs]) for side in SIDES}
+    gaps={side:reference_gap([data[ep][side]["raw"] for ep in refs],unrestricted=unrestricted) for side in SIDES}
     data={ep:data[ep] for ep in ids}
     output.mkdir(parents=True,exist_ok=False)
     for folder in ("intra_episode","inter_episode","spatial_delta","probe_comparison","anchor_validity"):
@@ -213,10 +217,15 @@ def analyze(cfg, ids, references, output, *, gap_reference_ids=None, min_gap_rat
     (output/"reference_points.yaml").write_text(yaml.safe_dump(references,sort_keys=False),encoding="utf-8")
     summary={"method":"dual_anchor","episodes":ids,"gap_reference_episodes":refs,
              "gap_reference_overlap":sorted(set(ids)&set(refs)),"reference_gap":gaps,
-             "min_gap_ratio":min_gap_ratio,"pair":{"left":["a1","a2"],"right":["a1","a2"]},
-             "note":"One manually ordered pair per wrist. Reference gap is only a validity gate and raw-delta display unit; normalization uses the current frame only. No clip/fallback. Analysis overlap is descriptive. Check/probe patches are not fitted.",
+             "gap_check":"unrestricted" if unrestricted else "strict",
+             "reference_gap_policy":"median of per-episode nonzero absolute gaps; all-zero fallback 1 for display only" if unrestricted else "signed episode-balanced median",
+             "min_gap_ratio":None if unrestricted else min_gap_ratio,
+             "pair":{"left":["a1","a2"],"right":["a1","a2"]},
+             "note":("Unrestricted: negative and arbitrarily small nonzero gaps allowed; reference gap is only a raw-delta display unit. Negative gaps reverse depth ordering. "
+                     if unrestricted else "Strict: reference gap is a validity gate and raw-delta display unit. ")+
+                    "Normalization uses the current frame only. No clip/fallback. Analysis overlap is descriptive. Check/probe patches are not fitted.",
              "episodes_by_side":{},"totals":{}}
-    totals={s:{"frames":0,"invalid":0} for s in SIDES}
+    totals={s:{"frames":0,"invalid":0,"negative_gap_frames":0,"zero_gap_frames":0} for s in SIDES}
     with (output/"point_depth.csv").open("w",newline="") as pf, (output/"spatial_delta"/"pairs.csv").open("w",newline="") as sf, (output/"anchor_validity"/"frames.csv").open("w",newline="") as af:
         pw,sw,aw=csv.writer(pf),csv.writer(sf),csv.writer(af)
         pw.writerow(["episode","side","frame","time_s","role","point","used_for_fit","valid","raw","normalized","raw_delta_t0","raw_delta_t0_ref_units","normalized_delta_t0"])
@@ -227,7 +236,7 @@ def analyze(cfg, ids, references, output, *, gap_reference_ids=None, min_gap_rat
             for side in SIDES:
                 item=data[ep][side]
                 raw,t,points=item["raw"],item["time"],item["points"]
-                norm,coeff,gap,valid,reasons=normalize_points(raw,gaps[side],min_gap_ratio)
+                norm,coeff,gap,valid,reasons=normalize_points(raw,gaps[side],min_gap_ratio,unrestricted=unrestricted)
                 item.update(normalized=norm,coeff=coeff,gap=gap,valid=valid)
                 for i,time in enumerate(t):
                     aw.writerow([ep,side,i,float(time),num(raw[i,0]),num(raw[i,1]),num(gap[i]),gaps[side],bool(valid[i]),reasons[i],num(coeff[i,0]),num(coeff[i,1])])
@@ -240,11 +249,16 @@ def analyze(cfg, ids, references, output, *, gap_reference_ids=None, min_gap_rat
                 counts={str(r):int(np.sum(reasons==r)) for r in set(reasons) if r}
                 nbad=int((~valid).sum())
                 totals[side]["frames"]+=len(t);totals[side]["invalid"]+=nbad
+                negative=int(np.sum(gap<0))
+                zero=int(np.sum(gap==0))
+                totals[side]["negative_gap_frames"]+=negative
+                totals[side]["zero_gap_frames"]+=zero
                 summary["episodes_by_side"][str(ep)][side]={"frames":len(t),"invalid_frames":nbad,
+                    "negative_gap_frames":negative,"zero_gap_frames":zero,
                     "invalid_rate":nbad/len(t),"longest_invalid_run_frames":longest_invalid(valid),
                     "invalid_reasons":counts,"frame_zero_valid":bool(valid[0])}
                 plot_intra(output/"intra_episode"/f"episode_{ep:06d}_{side}.png",ep,side,item,gaps[side])
-                plot_validity(output/"anchor_validity"/f"episode_{ep:06d}_{side}.png",ep,side,item,gaps[side],min_gap_ratio)
+                plot_validity(output/"anchor_validity"/f"episode_{ep:06d}_{side}.png",ep,side,item,gaps[side],min_gap_ratio,unrestricted=unrestricted)
             print(f"Analyzed episode {ep}",flush=True)
     for side in SIDES:
         points=data[ids[0]][side]["points"]
@@ -274,6 +288,7 @@ if __name__=="__main__":
     p.add_argument("--output",required=True)
     p.add_argument("--gap-reference-episodes",help="Fixed guard reference IDs; default analysis IDs (descriptive)")
     p.add_argument("--min-gap-ratio",type=float,default=.3)
+    p.add_argument("--allow-unstable-pair",action="store_true",help="Disable signed reference and minimum gap checks; keep exact-zero/nonfinite protection")
     p.add_argument("--preview-episodes",help="Subset of analysis IDs (default first three)")
     p.add_argument("--probe-times",type=float,nargs="+")
     p.add_argument("--no-previews",action="store_true")
@@ -286,4 +301,4 @@ if __name__=="__main__":
     refs=parse_ids(a.gap_reference_episodes,total) if a.gap_reference_episodes else ids
     previews=[] if a.no_previews else (parse_ids(a.preview_episodes,total) if a.preview_episodes else ids[:3])
     analyze(cfg,ids,load_config(a.references),a.output,gap_reference_ids=refs,min_gap_ratio=a.min_gap_ratio,
-            preview_ids=previews,probe_times=a.probe_times)
+            preview_ids=previews,probe_times=a.probe_times,unrestricted=a.allow_unstable_pair)
