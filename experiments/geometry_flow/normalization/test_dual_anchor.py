@@ -68,3 +68,27 @@ def test_comparison_plots(tmp_path):
     for path in tmp_path.glob("*.png"):
         assert path.stat().st_size>1000
     assert len(list(tmp_path.glob("*.png")))==3
+
+
+def test_unrestricted_pair_allows_negative_and_small_nonzero_gaps():
+    raw=np.array([[3.,1.,5.],[1.,1.000001,3.],[2.,2.,4.],
+                  [1.,3.,4.],[1.,np.nan,4.]])
+    out,coeff,gap,valid,reasons=normalize_points(raw,-2.,unrestricted=True)
+    assert valid.tolist()==[True,True,False,True,False]
+    assert reasons.tolist()==["","","zero_gap","","nonfinite"]
+    np.testing.assert_allclose(out[valid,:2],[[0,1],[0,1],[0,1]])
+    np.testing.assert_allclose(out[0],[0,1,-1])
+    assert out[1,2]>1e6
+    assert coeff[0,0]<0
+    assert np.isnan(out[~valid]).all()
+    d=np.array([[1.,2.,3.],[4.,5.,6.]])
+    np.testing.assert_allclose(normalize_depth(d,3.,1.,-2.,unrestricted=True),(d-3)/-2)
+    assert normalize_depth(d,2.,2.,0.,unrestricted=True) is None
+
+
+def test_unrestricted_reference_gap_never_rejects_finite_pair():
+    assert reference_gap([[[3.,1.]],[[1.,3.]]],unrestricted=True)==2
+    assert reference_gap([[[2.,2.]]],unrestricted=True)==1
+    assert reference_gap([[[1.,1.000000001]]],unrestricted=True)<1e-8
+    with pytest.raises(ValueError):
+        reference_gap([[[3.,1.]]])
