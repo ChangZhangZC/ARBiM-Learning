@@ -61,6 +61,25 @@ Use e.g. --gap-reference-episodes "0:5" --episodes "5:40" for a disjoint
 guard reference. All IDs are examples; select actual successful episodes.
 No GT, DA3 re-inference, PCA fitting or Flow training.
 
+### Optional unrestricted pair experiment
+
+Append `--allow-unstable-pair` to the analyzer command to bypass the
+signed reference-gap rejection and the per-frame minimum gap and
+positive-sign checks. The same manually selected a1/a2 and signed formula
+are used: all finite nonzero gaps are accepted unless normalization
+overflows. Exactly zero gaps remain undefined (NaN); no epsilon, clipping,
+automatic point swapping, interpolation or fallback is applied to the
+normalized depth. A negative gap reverses near/far ordering. A tiny gap
+can produce extreme values. This is an exploratory diagnostic only.
+
+In this mode the reference gap is a positive display-only scale (median
+of per-episode medians of nonzero absolute gaps, or 1 if all are zero);
+it never gates normalization. The minimum-gap ratio is ignored.
+The summary records the mode and negative/zero gap counts per arm and
+episode. The gap plot shows zero rather than a minimum-gap threshold.
+Existing strict behavior is the default. Existing point YAMLs and raw
+depth caches can be reused. Use a new output directory for each run.
+
 ## 3. Read outputs
 
 - intra_episode/: A1 raw and normalized point traces, temporal and spatial deltas.
