@@ -49,3 +49,25 @@ during the task, so these traces do not isolate DA3 prediction drift.
 ```bash
 python -m pytest experiments/geometry_flow/fixed_probe_raw/test_fixed_probe_raw.py -v
 ```
+
+
+## 3. Compare normalized task time
+
+Reuse a completed fixed-probe analysis, without reading depth caches:
+
+```bash
+python -m experiments.geometry_flow.fixed_probe_raw.plot_normalized_time \
+    --results outputs/experiments/geometry_flow/fixed_probe_raw/results
+```
+
+This reads point_depth.csv and generates one additional overlay per probe
+in inter_episode_normalized_time/. Only the x-axis changes to
+100 * elapsed seconds / last elapsed timestamp, independently per episode.
+Depth values, sample count and missing-value gaps are unchanged; no resampling.
+Single-frame episodes appear at 0%. This is duration normalization,
+not task-stage alignment. Use --output for another new output directory.
+Existing analysis outputs are not overwritten.
+
+```bash
+python -m pytest experiments/geometry_flow/fixed_probe_raw/test_normalized_time.py -v
+```
