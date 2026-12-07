@@ -152,3 +152,33 @@ Then run the four commands in order with actual data and checkpoint paths.
 Review supported-time coverage and independent successful/failed shadow
 rollouts before interpreting results. Actual DA3, Flow, GPU, simulator,
 viewer and video execution require the installed ARBiM environment.
+
+## Maximum Envelope — preferred empirical threshold experiment
+
+Use the existing Task 1 NLL output; no re-extraction or retraining is needed.
+
+    python -m experiments.geometry_flow.threshold.fit_envelope \
+      --nll-dir outputs/experiments/geometry_flow/threshold/nll_run_01 \
+      --output outputs/experiments/geometry_flow/threshold/thresholds_envelope.json
+
+For each arm and env_step, the threshold is the maximum NLL of the successful
+calibration episodes that actually have a ready score at that step.
+Reference curves are not used to fit the envelope. No mean, std, conformal
+quantile, margin, smoothing, interpolation or padding. Each supported step
+records calibration_count and the per-arm max_episode_id. The support ends
+at the longest calibration trajectory's final ready sample. Even a tail
+supported by only one trajectory is retained and explicitly counted.
+A new episode beyond this support is out_of_support, not normal and not OOD.
+
+Empirical coverage of the input calibration curves is 100% per arm by
+construction. This is not a confidence interval or a guaranteed coverage
+rate for independent future successes. Sparse tails and clock misalignment
+can cause false alarms. Use independent success and failure shadow rollouts
+to evaluate detection. Keep the FCP artifact as a separate baseline.
+
+The same evaluate and rollout_eval commands work with this JSON by passing
+--threshold outputs/experiments/geometry_flow/threshold/thresholds_envelope.json
+and a fresh --output directory. Stop mode still uses strict NLL > threshold,
+at the first crossing on either arm. Use --shadow for full trajectories.
+
+    python -m pytest experiments/geometry_flow/threshold/test_fit_envelope.py -v

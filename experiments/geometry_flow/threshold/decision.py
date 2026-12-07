@@ -10,7 +10,8 @@ from .fit_threshold import SIDES
 class ThresholdBand:
     def __init__(self, artifact):
         if (artifact["schema_version"] != 1 or
-                artifact["method"] != "independent_one_sided_functional_split_conformal"):
+                artifact["method"] not in ("independent_one_sided_functional_split_conformal",
+                                           "independent_maximum_envelope")):
             raise ValueError("Unsupported threshold artifact")
         self.artifact = artifact
         self.temporal = artifact["temporal"]
