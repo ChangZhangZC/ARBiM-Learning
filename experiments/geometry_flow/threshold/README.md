@@ -182,3 +182,34 @@ and a fresh --output directory. Stop mode still uses strict NLL > threshold,
 at the first crossing on either arm. Use --shadow for full trajectories.
 
     python -m pytest experiments/geometry_flow/threshold/test_fit_envelope.py -v
+
+## Manual NLL limits in the original Geometry Flow eval
+
+No calibration JSON or history bank is needed. Use the existing eval entry point:
+
+    python -m experiments.geometry_flow.eval \
+      --rollout-config experiments/da3/hinge_chest_da3.yaml \
+      --model-dir /path/to/flow/models \
+      --checkpoint /path/to/policy/last.ckpt \
+      --output /path/to/new_manual_run \
+      --left-nll-limit 800 --right-nll-limit 750 \
+      --nll-consecutive 2 --live-view --record-video
+
+The limits above are examples, not calibrated recommendations. Either limit
+can be omitted to disable that arm. Both omitted preserves the original
+shadow eval behavior, CSV fields and native DA3 rollout. With either limit
+enabled, the existing threshold rollout stops the episode before executing
+the newly proposed chunk when the same arm exceeds its limit for the specified
+number of consecutive ready NLL samples (default 1). Equality or falling
+below the limit resets that arm's count; the other arm is independent.
+Warmup and episode reset clear counts. Counts measure chunk samples, not
+individual environment steps. No FCP, KNN, smoothing or new model training.
+
+With manual limits enabled, the CSV records thresholds, counts, statuses and
+triggering arms; run_config.json records settings. Live view reports limit
+and status. A manual OOD stop has stop_reason=ood, success=false, even if
+it occurs in post-success grace steps; native_success preserves the native
+environment outcome. The normal no-limit route is not changed.
+
+    python -m pytest experiments/geometry_flow/threshold/test_manual_stop.py \
+      experiments/geometry_flow/threshold/test_rollout_stop.py -v
