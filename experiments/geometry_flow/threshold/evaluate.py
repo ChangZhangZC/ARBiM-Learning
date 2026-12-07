@@ -48,7 +48,8 @@ def plot_curves(path, band, groups, title):
                 ax.plot(times, [curve[t][side] for t in times], color=color, alpha=.35,
                         linewidth=1, label=name if i == 0 else None)
         ax.plot(steps, [band.points[t][side] for t in steps], color="tab:red",
-                linewidth=2, label="FCP upper bound")
+                linewidth=2, label=("Maximum envelope" if band.artifact["method"] == "independent_maximum_envelope"
+                                    else "FCP upper bound"))
         ax.axvspan(steps[0], steps[-1], color="tab:gray", alpha=.06)
         ax.set_ylabel(f"{side} NLL")
         ax.legend()
