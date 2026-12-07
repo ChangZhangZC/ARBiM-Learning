@@ -97,3 +97,33 @@ used to tune radius or model, obtain independent test episodes. Expert
 to policy shift, temporal speed within each window, state ambiguity
 and failure localization remain empirical research questions. This is
 simulation episode termination, not a physical robot safety controller.
+
+## Manual fixed NLL limits (no history bank required)
+
+The same experimental rollout entry point also supports manually selected
+independent limits:
+
+    python -m experiments.geometry_flow.threshold.history_conditioned.rollout_eval \
+      --rollout-config experiments/da3/hinge_chest_da3.yaml \
+      --model-dir /path/to/flow/models \
+      --checkpoint /path/to/policy/last.ckpt \
+      --output /path/to/new_manual_run \
+      --left-nll-limit 800 --right-nll-limit 750 \
+      --nll-consecutive 2 --live-view --record-video
+
+Do not pass --bank in manual mode. Either limit may be omitted to disable
+that arm. The example limits are not calibrated recommendations.
+The default consecutive count is 1; counts are independent per arm and
+reset on NLL <= limit, warmup, or a new episode. Each point is a chunk-level
+NLL, not an environment step. On reaching the required count, the existing
+stop hook terminates the whole episode before executing the new chunk.
+With --shadow the decisions are logged without stopping.
+
+Manual mode records limits, consecutive counts, status and OOD arms in
+the chunk CSV, settings and model fingerprints in run_config.json, and
+retains history NPZs for offline evaluation. A manual OOD stop is recorded
+as success=false; native_success preserves the environment's original result.
+No history bank or threshold fitting is performed. The existing --bank mode
+and mature geometry_flow.eval entry point remain unchanged.
+
+    python -m pytest experiments/geometry_flow/threshold/history_conditioned/test_manual_stop.py -v
