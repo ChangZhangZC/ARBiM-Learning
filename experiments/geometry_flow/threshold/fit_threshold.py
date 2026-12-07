@@ -118,12 +118,20 @@ def fit_bands(reference, calibration, temporal, alpha=.1, min_reference=2, scale
             row[f"{side}_max_residual"] = value
         diagnostics.append(row)
     q = {side: sorted(maxima[side])[rank - 1] for side in SIDES}
-    for point in points.values():
+    for point_step, point in points.items():
         for side in SIDES:
             stats = point[side]
             upper = stats["mean"] + q[side] * stats["scale"]
             if not np.isfinite(upper):
                 raise ValueError("Nonfinite upper bound")
+            # Round outward at observed calibration boundaries to avoid a
+            # floating-point equality becoming a false strict exceedance.
+            for curve in calibration.values():
+                if point_step in curve:
+                    value = curve[point_step][side]
+                    residual = (value - stats["mean"]) / stats["scale"]
+                    if residual <= q[side]:
+                        upper = max(upper, value)
             stats["upper"] = upper
     for row in diagnostics:
         curve = calibration[row["episode_id"]]
