@@ -59,3 +59,96 @@ Tests:
     python -m pytest tests/test_geometry_flow_threshold_extraction.py -v
 
 Synthetic tests do not substitute for a real checkpoint/cache GPU run.
+
+## Task 2 — fit independent FCP thresholds
+
+    python -m experiments.geometry_flow.threshold.fit_threshold \
+      --nll-dir outputs/geometry_flow/threshold/nll_run_01 \
+      --output outputs/geometry_flow/threshold/thresholds_01.json
+
+Defaults: alpha=.1, min_reference=2, scale_floor=1e-6. Reference statistics
+are computed independently for each arm at each actual env_step. The
+supported domain is the contiguous prefix with >= min_reference reference
+episodes, selected using only reference data. Each calibration episode
+contributes its maximum standardized NLL excess within that domain.
+The finite-sample rank is ceil((n+1)*(1-alpha)); reject an unavailable rank
+instead of silently clipping it. With ten episodes and alpha=.1 this is the
+maximum residual (per-arm marginal coverage at least 10/11 under exchangeability,
+on supported ready samples only). No smoothing, padding, interpolation, or
+failure labels in fitting. If calibration has unsupported steps, the artifact
+reports them explicitly. Coverage of whole future rollout is NOT established,
+especially across expert-to-policy distribution shift or outside support.
+Independent arms do not provide the same joint coverage guarantee.
+Choose min_reference/scale_floor before calibration; avoid tuning these on
+the same ten episodes. More independent success episodes are preferable.
+
+Output JSON includes per-step mean, sample std, scale, threshold, reference
+sample count, q per arm, calibration scores, empirical supported coverage,
+support and checkpoint SHA256 fingerprints. Use a new output filename.
+
+## Task 3 — offline visualization and evaluation
+
+    python -m experiments.geometry_flow.threshold.evaluate \
+      --nll-dir outputs/geometry_flow/threshold/nll_run_01 \
+      --threshold outputs/geometry_flow/threshold/thresholds_01.json \
+      --output outputs/geometry_flow/threshold/plots_01
+
+Optionally append --rollout-dir /path/to/existing/shadow_run to assess
+independent rollout logs. Existing Geometry Flow eval logs are supported,
+but older logs lack checkpoint hashes; they are marked unverified, and
+the caller must confirm the same model was used. The new entry point below
+records hashes. Optional --annotations /path/to/labels.csv accepts columns
+episode_id,failure_step,failure_arm (left/right/both), one first local
+failure label per episode. Delay is measured from that onset to the first
+same-arm (either annotated arm for both) supported alarm at or after onset;
+pre-onset alarms are reported separately. No annotation is not a negative
+label. Final task success is not proof of local normality. A stop-on-OOD
+rollout is censored and excluded from the descriptive shadow summary.
+No unsupported or unobserved episode is counted as covered.
+
+Outputs: reference_calibration.png, summary.json, and optional rollout_overlay.png
+and per-episode plots/decision CSVs. Plots use raw NLL and actual env steps.
+
+## Task 4 — independent runtime entry point
+
+    python -m experiments.geometry_flow.threshold.rollout_eval \
+      --rollout-config experiments/da3/hinge_chest_da3.yaml \
+      --model-dir /path/to/trained/models \
+      --threshold outputs/geometry_flow/threshold/thresholds_01.json \
+      --output outputs/geometry_flow/threshold/stop_run_01 \
+      --episodes 10
+
+Use --checkpoint to override the IL checkpoint and --device if necessary.
+The existing model contract, complete best/last selection, SHA256 hashes,
+camera mapping, state order and timing are checked before executing.
+The new rollout loop is a minimal experimental copy of the pinned
+experiments.da3.rollout_da3 loop (base 6f89d6a); only the callback return and
+OOD stop metadata differ. The old rollout and evaluation entry points remain
+unchanged. The detector runs at the existing chunk callback, after native
+policy prediction but before the first action of the proposed chunk.
+Either arm's strict NLL > threshold triggers global episode stop. Equality
+does not trigger. Warmup and out_of_support do not trigger; unknown is NOT
+normal. No debounce or persistence. This is an experimental simulation
+episode termination, not a physical robot safety stop.
+
+Use --shadow to collect uncensored test trajectories with the same threshold
+and without intervention. Use distinct output paths and matching seeds for
+shadow/stop comparisons. --live-view and --record-video reuse existing viewer
+and recording transport (including existing GUI/EGL requirements). Live text
+shows current NLL, per-arm threshold and status; synchronized videos retain
+the original NLL panel, and thresholds/decisions are saved in chunk CSVs.
+The episode summary logs stop_reason=ood, ood_stopped, ood_step and ood_arms.
+Native success and terminated/truncated retain their existing meanings;
+an OOD stop after first success during grace steps may still have success=true.
+
+## Feature integration tests
+
+    python -m pytest tests/test_geometry_flow_threshold_extraction.py \
+      experiments/geometry_flow/threshold/test_fit_threshold.py \
+      experiments/geometry_flow/threshold/test_decision.py \
+      experiments/geometry_flow/threshold/test_rollout_stop.py -v
+
+Then run the four commands in order with actual data and checkpoint paths.
+Review supported-time coverage and independent successful/failed shadow
+rollouts before interpreting results. Actual DA3, Flow, GPU, simulator,
+viewer and video execution require the installed ARBiM environment.
