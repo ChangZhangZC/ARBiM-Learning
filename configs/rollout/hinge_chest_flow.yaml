@@ -51,3 +51,8 @@ inference:
   right_nll_threshold: null
   nll_consecutive: 1
   stop_on_ood: true
+
+output:
+  directory: outputs/eval/geometry_flow/eval_02 # must be a new directory; --output overrides
+  live_view: true                              # --live-view / --no-live-view
+  record_video: true                           # --record-video / --no-record-video

@@ -20,22 +20,43 @@ def configure_recording_gl(enabled):
     os.environ["PYOPENGL_PLATFORM"] = "egl"
 
 
-def parse_args():
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", "--rollout-config", default="configs/rollout/hinge_chest_flow.yaml")
     p.add_argument("--model-dir")
     p.add_argument("--checkpoint")
-    p.add_argument("--output", required=True)
+    p.add_argument("--output", help="Override output.directory")
     p.add_argument("--device")
     p.add_argument("--episodes", type=int)
     p.add_argument("--inference-stride", type=int)
     p.add_argument("--shadow", action="store_true")
-    p.add_argument("--live-view", action="store_true")
-    p.add_argument("--record-video", action="store_true")
-    return p.parse_args()
+    p.add_argument("--live-view", action=argparse.BooleanOptionalAction, default=None,
+                   help="Override output.live_view (also --no-live-view)")
+    p.add_argument("--record-video", action=argparse.BooleanOptionalAction, default=None,
+                   help="Override output.record_video (also --no-record-video)")
+    return p.parse_args(argv)
+
+
+def resolve_output_options(args, cfg):
+    """Resolve explicit CLI overrides before importing any simulator modules."""
+    if not isinstance(cfg, dict):
+        raise ValueError("Rollout config must be a mapping")
+    output = cfg.get("output", {})
+    if not isinstance(output, dict):
+        raise ValueError("output must be a mapping")
+    directory = args.output if args.output is not None else output.get("directory")
+    if not isinstance(directory, str) or not directory.strip():
+        raise ValueError("Set output.directory or --output")
+    live_view = args.live_view if args.live_view is not None else output.get("live_view", False)
+    record_video = args.record_video if args.record_video is not None else output.get("record_video", False)
+    if type(live_view) is not bool or type(record_video) is not bool:
+        raise ValueError("output.live_view and output.record_video must be booleans")
+    return directory, live_view, record_video
 
 def main():
     a = parse_args()
+    cfg = yaml.safe_load(Path(a.config).expanduser().read_text())
+    a.output, a.live_view, a.record_video = resolve_output_options(a, cfg)
     configure_recording_gl(a.record_video)
     from arbim.envs.duobench import DuoBenchAdapter, create_duobench_env
     from arbim.policy.inference_rl100_dp2d import load_inference_policy, seed_inference
@@ -46,7 +67,6 @@ def main():
     from arbim.rollout.monitoring.recording import EpisodeRecording
     from arbim.rollout.monitoring.viewer import live_overlay, write_packet
 
-    cfg = yaml.safe_load(Path(a.config).read_text())
     ec, pc, rc, fc, ic = (cfg[k] for k in ("env","policy","rollout","geometry_flow","inference"))
     n = rc["num_episodes"] if a.episodes is None else a.episodes
     if type(n) is not int or n < 1:
@@ -63,8 +83,9 @@ def main():
     validate_monitor(monitor, spec, ec)
     print(f"[FLOW] checkpoint={monitor.checkpoint_mode} temporal={monitor.contract['temporal']} inference_stride={monitor.history.inference_stride}",flush=True)
     print(f"[OOD] limits={decision.limits} consecutive={decision.consecutive} stop_on_ood={stop}",flush=True)
-    out = Path(a.output)
+    out = Path(a.output).expanduser()
     out.mkdir(parents=True,exist_ok=False)
+    print(f"[OUTPUT] directory={out} live_view={a.live_view} record_video={a.record_video}",flush=True)
     seed = rc.get("seed")
     seed_inference(seed)
     results = []

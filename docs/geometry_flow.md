@@ -87,14 +87,27 @@ Set policy.checkpoint_path and geometry_flow.model_dir in
 configs/rollout/hinge_chest_flow.yaml (or override via CLI). Set manual
 inference.left_nll_threshold/right_nll_threshold (null disables that side),
 nll_consecutive and stop_on_ood. Thresholds are strict >, independent per side.
-Keep environment frequency equal to checkpoint rollout_frequency.
+Keep environment frequency equal to checkpoint rollout_frequency. Set all normal
+run options in YAML, including rollout.num_episodes and the output section:
 
-```bash
-python -m arbim.rollout.eval_geometry_flow --config configs/rollout/hinge_chest_flow.yaml --model-dir outputs/geometry_flow/models --output outputs/eval/geometry_flow/smoke_01 --episodes 1 --shadow
-python -m arbim.rollout.eval_geometry_flow --config configs/rollout/hinge_chest_flow.yaml --model-dir outputs/geometry_flow/models --output outputs/eval/geometry_flow/record_01 --episodes 1 --live-view --record-video
+```yaml
+output:
+  directory: outputs/eval/geometry_flow/eval_02
+  live_view: true
+  record_video: true
 ```
 
-Each output path must be new. --live-view and --record-video are independent.
+```bash
+python -m arbim.rollout.eval_geometry_flow --config configs/rollout/hinge_chest_flow.yaml
+# Optional CLI overrides for a quick shadow smoke test:
+python -m arbim.rollout.eval_geometry_flow --config configs/rollout/hinge_chest_flow.yaml --output outputs/eval/geometry_flow/smoke_01 --episodes 1 --shadow --no-live-view --no-record-video
+```
+
+Explicit CLI values override YAML. Both positive and negative live/video flags
+are supported. Older configs without output remain usable with --output; absent
+live/video settings default to false. --shadow disables stopping even if
+inference.stop_on_ood is true. Each output path must be new. Live view and
+recording are independent.
 Set env.headless=false for live view. Without recording, only left/right NLL PNG
 are saved per episode; with recording there are exactly six files (head_rgb.mp4,
 left_rgb.mp4, right_rgb.mp4, synchronized.mp4, left_nll.png, right_nll.png).
