@@ -1,3 +1,4 @@
 # Install in the existing ARBiM environment (do not replace PyTorch/DA3).
 nflows==0.14
 scikit-learn
+matplotlib # offline depth consistency plots
