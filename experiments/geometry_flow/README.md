@@ -198,3 +198,95 @@ extract_features (not generate_depth); existing depth caches remain reusable.
 The trainer checks the configured ratio against the cached split. This is
 not a substitute for independent rollout evaluation and threshold calibration.
 Model checkpoint names and detector loading remain unchanged.
+
+## Offline reference-point depth consistency (Phase 2)
+
+These tools are read-only experiments. They do not change depth cache contents,
+training preprocessing, PCA, Flow checkpoints, or rollout behavior. No DA3
+inference, simulation or retraining is required for A1/A2/A3. Use the existing
+full-frame expert depth caches and the original LeRobot wrist RGB frames.
+Install matplotlib in the existing environment if not already available.
+
+### 1. Select reference patches
+
+Run on a local GUI desktop, not plain SSH:
+
+```bash
+python -m experiments.geometry_flow.select_reference_points \
+  --episode 20 --output outputs/geometry_flow/reference_points.yaml
+```
+
+Left-click on RGB or corresponding depth panel. Keys 1/2 switch wrists,
+A adds fitting anchors (yellow), C adds independent check anchors (cyan),
+P adds scene probes (red), U undoes, J/K or the slider browses frames, S
+saves, Q/Esc cancels. The default patch is a 5x5 native depth-pixel median;
+`--patch-size` sets an odd size. Coordinates are normalized full-frame [u,v],
+not encoder ROI coordinates. RGB is decoded via the existing LeRobotDataset
+interface; RGB/depth overlay assumes the V1 full-image resize, no RGB crop.
+Per-frame color maps in the selector are for viewing only; displayed values
+are raw numerical depths. Review an entire episode and preferably several
+other episodes (use `--existing` with a different episode and new output).
+Do not select moving finger surfaces, silhouette edges, occluded patches, or
+assume visibility just because the camera is wrist-mounted. For multi-anchor
+alignment choose at least three fitting anchors at different depths and at
+least one nonoverlapping independent check anchor per arm. Choose scene
+probes separately. Arbitrary numbers of named points are supported.
+
+### 2. A1/A2/A3 raw analysis
+
+```bash
+python -m experiments.geometry_flow.analyze_depth_consistency \
+  --episodes "0:40" --references outputs/geometry_flow/reference_points.yaml \
+  --output outputs/geometry_flow/depth_consistency_raw
+```
+
+Use actual successful expert IDs. By default the analyzer previews the first
+three selected episodes at start, midpoint and end of their common elapsed
+interval. Override with `--preview-episodes "10:13" --probe-times 0 2 4`
+(example IDs/times only) or disable RGB previews with `--no-previews`.
+Elapsed-time comparison is not task-stage alignment or verified matching of
+physical scene surfaces. Inspect the RGB previews before interpreting probes.
+
+### 3. Repeat A1/A2/A3 with reference normalization
+
+```bash
+python -m experiments.geometry_flow.analyze_depth_consistency \
+  --episodes "5:40" --calibration-episodes "0:5" \
+  --references outputs/geometry_flow/reference_points.yaml \
+  --normalization affine --output outputs/geometry_flow/depth_consistency_affine
+```
+
+The example splits 5 calibration and 35 analysis episodes; choose actual IDs.
+Overlap is permitted for descriptive comparisons of all 40, but recorded in
+summary.json and not an independent evaluation. Canonical point values are
+medians within each calibration episode, then medians across episodes; only
+fitting anchors determine coefficients. Available modes: raw (default),
+shift (first anchor, additive), scale (first anchor, multiplicative), two
+(two extrema of canonical fitting-anchor depths), affine (at least 3 fitting
+anchors, positive-slope Huber IRLS). All non-raw modes map to the same fixed
+relative calibration scale, not meters. A separate check anchor is mandatory
+and its patch must not overlap fitting patches. It is never used in the fit.
+Near-zero or insufficient/reversed anchor gaps and nonpositive fits are marked
+invalid; no silent fallback. `--min-anchor-gap` controls relative gap guard.
+The raw and normalized point samples use the equivalent positive affine map
+on the entire depth image (median commutes with positive affine maps).
+Preview figures actually transform full depth maps, with a common display
+color range per comparison. No new full normalized NPY is written.
+
+Outputs: point_depth.csv (raw/normalized samples, deltas vs frame zero,
+fit membership), intra_episode/ (A1 paired absolute, temporal and spatial
+plots), inter_episode/ (A2 same point across episodes), spatial_delta/
+(pairwise anchor/check differences, probe minus first anchor, raw/normalized),
+probe_comparison/ (A3 point curves and RGB/raw/normalized time-matched
+montages), affine_drift/ (diagnostic and applied scale/shift and residuals),
+reference_points.yaml, summary.json. Diagnostic affine coefficients use
+frame zero in raw-only mode without a calibration set, otherwise the fixed
+calibration template. The check RMSE compares withheld points against their
+calibration values; fitted-point stability alone is not evidence of success.
+Invalid normalization values are blank in CSV and gaps in plots; if frame
+zero is invalid, its normalized temporal delta is undefined for that episode.
+Output directories must be new. No global mean/std depth analysis is added.
+The affine model is a hypothesis, not a guaranteed DA3 error model. Compare
+held-out checks and scene probes, not only points used for alignment. NLL
+sensitivity, synchronized MuJoCo GT delta and integration into model
+preprocessing are separate future experiments.
