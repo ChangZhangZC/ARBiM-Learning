@@ -21,6 +21,7 @@ class EpisodeRecording:
         self.panel = None
         self.sample = None
         self.sample_stage = None
+        self.sample_chunk = None
         self.monitor_ms = 0.0
         self.status, self.arms = "WARMUP", ()
         self.frame_count = 0
@@ -71,7 +72,7 @@ class EpisodeRecording:
             cameras[name] = self.cv2.cvtColor(rgb,self.cv2.COLOR_RGB2BGR)
         self.pending = (step,stage,cameras)
 
-    def on_sample(self, step, score, sample, stage, monitor_ms):
+    def on_sample(self, step, score, sample, stage, monitor_ms, *, chunk=None):
         if score["ready"]:
             for s in SIDES:
                 self.history[s].append((step,score[f"{s}_nll"]))
@@ -80,6 +81,7 @@ class EpisodeRecording:
                 raise ValueError("Monitor sample timestamp mismatch")
             self.sample = sample
             self.sample_stage = stage
+            self.sample_chunk = chunk
             self.monitor_ms = monitor_ms
             self.panel = render_panel(sample,self.roi,self.history,self.limits)
 
@@ -106,7 +108,7 @@ class EpisodeRecording:
             _label(canvas,"Waiting for complete monitor history",12,513)
         else:
             sample=self.sample
-            _label(canvas,f"Monitor step {sample['step']} | stage {self.sample_stage} | age {step-sample['step']} | history {sample['history_size']}/{sample['history_required']} | {self.monitor_ms:.1f} ms",12,513)
+            _label(canvas,f"Monitor step {sample['step']} | chunk {self.sample_chunk if self.sample_chunk is not None else 'N/A'} | stage {self.sample_stage} | age {step-sample['step']} | history {sample['history_size']}/{sample['history_required']} | {self.monitor_ms:.1f} ms",12,513)
         self._write("synchronized",canvas)
         self.frame_count+=1
         self.pending=None
