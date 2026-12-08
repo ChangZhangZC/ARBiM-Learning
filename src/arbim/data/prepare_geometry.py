@@ -1,6 +1,8 @@
 """Stream expert RGB through native DA3/encoder; retain only features in CPU RAM."""
+import os
 from pathlib import Path
 import numpy as np
+from tqdm import tqdm
 from arbim.da3.inference import DepthEstimator, rgb_uint8
 from arbim.geometry_flow.depth_encoder import DepthEncoder
 from arbim.geometry_flow.dataset import resolve_episode_ids, split_episodes, expert_stride
@@ -46,6 +48,9 @@ def episode_depths(cfg, episode, stride=1, extra_indices=()):
     return indices, {s: np.stack(v) for s,v in arrays.items()}, float(meta.fps)
 
 def prepare_geometry(cfg):
+    # DA3 reads this setting when its native logger is first imported.
+    # Keep warnings/errors visible and allow explicit environment overrides.
+    os.environ.setdefault("DA3_LOG_LEVEL", "WARN")
     data, enc = cfg["data"], cfg["encoder"]
     root, meta, ids = open_expert(data)
     train, val = split_episodes(ids, data["val_ratio"], data["seed"])
@@ -67,7 +72,8 @@ def prepare_geometry(cfg):
                     raise ValueError("Nonfinite encoder features")
                 features[side].append(x)
                 pending[side].clear()
-        for i in range(len(ds)):
+        for i in tqdm(range(len(ds)), desc=f"Episode {j}/{len(ids)} (id={ep})",
+                      unit="frame", dynamic_ncols=True, mininterval=0.5):
             row = ds[i]
             if int(row["episode_index"]) != ep or int(row["frame_index"]) != i:
                 raise ValueError("Episode/frame ordering mismatch")
@@ -86,8 +92,6 @@ def prepare_geometry(cfg):
                 pending[s].append(depth)
                 if len(pending[s]) == bs:
                     flush(s)
-            if i % 50 == 0 or i+1 == len(ds):
-                print(f"[FEATURE] episode {j}/{len(ids)} id={ep} frame {i+1}/{len(ds)}", flush=True)
         for s in SIDES:
             flush(s)
         times = np.asarray(times, dtype=np.float64)
