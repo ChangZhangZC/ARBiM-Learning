@@ -8,7 +8,7 @@ import torch
 from torch.utils.data import DataLoader
 import yaml
 from arbim.data.prepare_geometry import prepare_geometry
-from arbim.geometry_flow.dataset import GeometryDataset, split_episodes
+from arbim.geometry_flow.dataset import GeometryDataset
 from arbim.geometry_flow.model import make_flow, use_geometry_history
 from arbim.geometry_flow.checkpoint import SIDES
 
@@ -27,21 +27,6 @@ def resolve_epochs(value):
     if any(type(n) is not int or n < 1 for n in value.values()):
         raise ValueError("training.epochs must contain positive integers")
     return {side:value[side] for side in SIDES}
-
-
-def validate_cached_split(meta, ratio, seed):
-    """The cached split determines which data fitted PCA and state statistics."""
-    train_ids, val_ids = meta["train_ids"], meta["val_ids"]
-    ids = train_ids + val_ids
-    if len(set(ids)) != len(ids) or not train_ids:
-        raise ValueError("Invalid cached episode split")
-    expected_train, expected_val = split_episodes(ids, ratio, seed)
-    # A different training seed is permitted for an existing feature cache.
-    # Check split sizes (legacy caches lack val_ratio), not the random IDs.
-    if (len(train_ids) != len(expected_train) or len(val_ids) != len(expected_val)
-            or ("val_ratio" in meta and meta["val_ratio"] != ratio)):
-        raise ValueError("Feature cache val_ratio mismatch; regenerate features in a new feature_root")
-    return bool(val_ids)
 
 
 def run_epoch(model,loader,device,optimizers=None, *, active_sides=None):
@@ -87,7 +72,10 @@ def train(cfg):
     valset=GeometryDataset(episodes,meta,params,tc,"val") if has_val else None
     print(f"[DATA] train windows={len(trainset)} validation windows={len(valset) if has_val else 0}",flush=True)
     if meta["roi"] != cfg["encoder"]["roi"] or meta["feature_dim"] != cfg["encoder"]["feature_dim"]:
-        raise ValueError("Feature config mismatch; regenerate feature cache")
+        raise ValueError("In-memory feature configuration mismatch")
+    # Match the original V1 trainer: preprocessing must not advance Flow initialization RNG.
+    torch.manual_seed(d["seed"])
+    np.random.seed(d["seed"])
     device=torch.device(tr["device"])
     model=make_flow(tc,meta["feature_dim"],meta["state_dim"],cfg["flow"]).to(device)
     opts={s:torch.optim.Adam(f.parameters(),lr=tr["learning_rate"]) for s,f in model.flows.items()}
@@ -100,7 +88,7 @@ def train(cfg):
               "training_control":{"epochs":epochs,"save_checkpoint":save_checkpoint,"val_ratio":d["val_ratio"]}}
     write_json(out/"contract.json",contract)
     best={s:float("inf") for s in opts}
-    print("[5/5] Flow training",flush=True)
+    print(f"[5/5] Flow training | LR={tr['learning_rate']} | output={out} | validation={has_val}",flush=True)
     with (out/"metrics.jsonl").open("w") as log:
         for epoch in range(1,max(epochs.values())+1):
             started=time.perf_counter()

@@ -81,8 +81,6 @@ def run_single_episode_monitored(
     inference_seconds = 0.0
     final_stage = info.get("stage")
     stop_reason = "success" if success else "max_env_steps"
-    ood_arms = ()
-    ood_step = None
     stop_step = None
 
     while episode_steps < max_env_steps and (first_success_step is None or
@@ -104,8 +102,6 @@ def run_single_episode_monitored(
 
         # Keep the historical pre-action chunk boundary stop position.
         if pending is not None:
-            ood_arms = pending.arms
-            ood_step = pending.env_step
             stop_step = episode_steps
             stop_reason = "ood"
             if on_stop is not None:

@@ -8,7 +8,7 @@ data:
     left: observation.images.left_wrist
     right: observation.images.right_wrist
   video_backend: null
-  val_ratio: 0.2 # 0 disables validation; regenerate feature cache and use last
+  val_ratio: 0.2 # 0 disables validation; use last
   seed: 42
 da3:
   model: depth-anything/DA3MONO-LARGE
