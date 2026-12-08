@@ -1,8 +1,10 @@
 """Plot per-arm reference and held-out successful expert NLL, no threshold fitting."""
 import argparse
+import os
 from pathlib import Path
 import numpy as np
 import yaml
+from tqdm import tqdm
 from arbim.data.prepare_geometry import open_expert, open_episode
 from arbim.geometry_flow.detector import GeometryMonitor
 from arbim.geometry_flow.dataset import expert_stride, resolve_episode_ids
@@ -17,6 +19,15 @@ def parse_args():
     p.add_argument("--da3-device")
     p.add_argument("--output",required=True)
     return p.parse_args()
+
+def parse_calibration_ids(raw, total_episodes):
+    """Keep CLI ranges as strings; YAML 1.1 can interpret 40:50 as an integer."""
+    raw = raw.strip()
+    if raw == "all":
+        raise ValueError("Choose explicit successful held-out episodes")
+    selection = yaml.safe_load(raw) if raw.startswith("[") else raw
+    return resolve_episode_ids(selection, total_episodes)
+
 
 def score_expert_episode(ds, ep, fps, monitor):
     temporal=monitor.contract["temporal"]
@@ -58,6 +69,7 @@ def main():
     out=Path(a.output)
     if out.suffix.lower()!=".png" or out.exists():
         raise ValueError("Choose a new PNG output path")
+    os.environ.setdefault("DA3_LOG_LEVEL", "WARN")
     monitor=GeometryMonitor(a.model_dir,a.device,a.da3_device,
                             inference_stride=a.inference_stride)
     meta=monitor.meta
@@ -66,10 +78,7 @@ def main():
     data={"dataset_root":a.dataset_root or expert["dataset_root"],"episode_ids":references,
           "state_key":expert["state_key"],"cameras":expert["camera_keys"]}
     root,dsmeta,refs=open_expert(data)
-    selection=yaml.safe_load(a.calibration_ids)
-    if selection=="all":
-        raise ValueError("Choose explicit successful held-out episodes")
-    held=resolve_episode_ids(selection,int(dsmeta.total_episodes))
+    held=parse_calibration_ids(a.calibration_ids,int(dsmeta.total_episodes))
     if set(held)&(set(refs)|set(meta["val_ids"])):
         raise ValueError("Held-out IDs overlap training or validation")
     if float(dsmeta.fps)!=float(expert["fps"]) or dsmeta.features[expert["state_key"]].get("names")!=expert["state_names"]:
@@ -81,12 +90,14 @@ def main():
     fig,axes=plt.subplots(2,1,figsize=(12,8),sharex=True)
     try:
         for label,ids,color in (("reference",refs,"tab:blue"),("held-out expert",held,"tab:green")):
-            for j,ep in enumerate(ids):
-                ds=open_episode(root,data,ep)
-                steps,scores=score_expert_episode(ds,ep,float(dsmeta.fps),monitor)
-                for i,side in enumerate(("left","right")):
-                    axes[i].plot(steps,scores[side],color=color,alpha=.30,linewidth=1.2,label=label if j==0 else None)
-                print(f"[NLL] {label} {j+1}/{len(ids)} id={ep} samples={len(steps)}",flush=True)
+            with tqdm(ids,desc=f"[NLL] {label}",unit="episode",dynamic_ncols=True,mininterval=0.5) as progress:
+                for j,ep in enumerate(progress):
+                    progress.set_postfix(id=ep,refresh=False)
+                    ds=open_episode(root,data,ep)
+                    steps,scores=score_expert_episode(ds,ep,float(dsmeta.fps),monitor)
+                    for i,side in enumerate(("left","right")):
+                        axes[i].plot(steps,scores[side],color=color,alpha=.30,linewidth=1.2,label=label if j==0 else None)
+                    progress.set_postfix(id=ep,samples=len(steps),refresh=False)
         for ax,side in zip(axes,("left","right")):
             ax.set_ylabel(f"{side} NLL")
             ax.grid(alpha=.2)
