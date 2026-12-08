@@ -66,7 +66,7 @@ class GeometryMonitor:
         else:
             result = {"ready":False,"left_nll":None,"right_nll":None}
         if sample is not None and (due or step < self.history.span):
-            sample.update(score=dict(result),history_size=min(self.history.t,len(self.history.frames)),history_required=self.history.t)
+            sample.update(score=dict(result),history_size=sum(i in self.history.frames for i in range(step-self.history.span,step+1,self.history.stride)),history_required=self.history.t)
             self.last_sample = sample
         # Only scheduled, complete windows are detection ticks.
         return result if due else None

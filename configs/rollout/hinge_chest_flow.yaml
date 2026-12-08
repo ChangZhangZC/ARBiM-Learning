@@ -32,7 +32,7 @@ policy:
 
 rollout:
   execute_steps: 16              # each prediction executes up to this many steps
-  max_env_steps: 1000            # set --max-env-steps 32 for initial smoke
+  max_env_steps: 1000            # edit this value for smoke; use >112 to obtain default Flow scores
   post_success_steps: 5          # execute five additional policy actions after native success (0=upstream)
 
   seed: 42
