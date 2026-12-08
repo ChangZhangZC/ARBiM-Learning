@@ -31,6 +31,8 @@ temporal:
   use_geometry_history: true # false = current geometry only; joints retain window_size samples
   window_stride: 1
   rollout_frequency: 30
+inference:
+  inference_stride: 16 # complete DA3 + Flow OOD detection interval, in environment steps
 flow:
   layers: 6
   hidden_dim: 256
