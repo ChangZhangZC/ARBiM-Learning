@@ -26,11 +26,16 @@ def run_single_episode_monitored(
     deterministic: bool = True,
     on_frame: Callable[[Mapping[str, Any], int], OODEvent | None] | None = None,
     on_stop: Callable[[OODEvent, int], None] | None = None,
+    on_frame_with_chunk: Callable[[Mapping[str, Any], int, int], OODEvent | None] | None = None,
 ) -> dict[str, Any]:
     """Reset once, predict native unnormalized chunks, and step until stopped.
 
     The caller owns the policy/environment lifetime and inference RNG seed.
     Observation history is fresh for every call, even when reusing the adapter.
+    The optional chunk-aware callback receives the zero-based policy chunk slot
+    for the observation: at a full chunk boundary this is the next slot, even
+    if stopping prevents that chunk from executing. Interior frames belong to
+    the current slot. The legacy two-argument callback remains supported.
     """
     if type(execute_steps) is not int or not 1 <= execute_steps <= policy.n_action_steps:
         raise ValueError("execute_steps must be in [1, policy.n_action_steps].")
@@ -46,6 +51,10 @@ def run_single_episode_monitored(
         raise ValueError("deterministic must be boolean.")
     if on_frame is not None and not callable(on_frame):
         raise TypeError("on_frame must be callable or None.")
+    if on_frame_with_chunk is not None and not callable(on_frame_with_chunk):
+        raise TypeError("on_frame_with_chunk must be callable or None.")
+    if on_frame is not None and on_frame_with_chunk is not None:
+        raise ValueError("Use only one frame callback.")
     if on_stop is not None and not callable(on_stop):
         raise TypeError("on_stop must be callable or None.")
 
@@ -55,9 +64,12 @@ def run_single_episode_monitored(
     observation, info = adapter.reset(seed=seed)
     pending = None
 
-    def observe(frame, step):
+    def observe(frame, step, chunk):
         nonlocal pending
-        event = on_frame(frame, step) if on_frame is not None else None
+        if on_frame_with_chunk is not None:
+            event = on_frame_with_chunk(frame, step, chunk)
+        else:
+            event = on_frame(frame, step) if on_frame is not None else None
         if event is not None:
             if (not isinstance(event, OODEvent) or event.env_step != step or not event.arms
                     or len(set(event.arms)) != len(event.arms) or any(s not in ("left","right") for s in event.arms)):
@@ -65,7 +77,7 @@ def run_single_episode_monitored(
             if pending is None:
                 pending = event
 
-    observe(observation, 0)
+    observe(observation, 0, 0)
 
     def snapshot(frame: Mapping[str, Any]) -> dict[str, np.ndarray]:
         return {key: np.asarray(frame[key]).copy() for key in keys}
@@ -108,11 +120,13 @@ def run_single_episode_monitored(
                 on_stop(pending, stop_step)
             break
 
-        for action in actions[:execute_steps]:
+        for action_index, action in enumerate(actions[:execute_steps], 1):
             observation, reward, terminated, truncated, info = adapter.step(action)
             episode_steps += 1
             episode_return += float(reward)
-            observe(observation, episode_steps)
+            # A full boundary observation is the input for the next policy slot.
+            chunk = inference_count if action_index == execute_steps else inference_count - 1
+            observe(observation, episode_steps, chunk)
             history.append(snapshot(observation))
             step_success = bool(info["success"])
             if step_success and first_success_step is None:

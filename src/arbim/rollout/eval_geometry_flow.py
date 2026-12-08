@@ -122,7 +122,7 @@ def main():
                             write_packet(overlay.path,recording.display_panel(step),
                                 ("Geometry Flow status\nEpisode / step / monitor\nLeft NLL / limit\nRight NLL / limit\nOOD arms",
                                  f"{recording.status}\n{ep} / {step} / {label}\n{values[0]}\n{values[1]}\n{','.join(recording.arms) or '-'}"))
-                    def on_frame(obs,step):
+                    def on_frame(obs,step,chunk):
                         nonlocal pending
                         raw=adapter.last_raw_observation
                         recording.on_frame(raw,step,adapter.monitor_stage)
@@ -136,7 +136,7 @@ def main():
                         sample=monitor.last_sample if monitor.last_sample is not None and monitor.last_sample["step"]==step else None
                         if score is None:
                             if sample is not None:
-                                recording.on_sample(step,sample["score"],sample,adapter.monitor_stage,ms)
+                                recording.on_sample(step,sample["score"],sample,adapter.monitor_stage,ms,chunk=chunk)
                                 publish(step)
                             elif step==0:
                                 publish(step)
@@ -151,7 +151,7 @@ def main():
                             recording.set_status("OOD SHADOW",arms)
                         else:
                             recording.set_status("RUNNING")
-                        recording.on_sample(step,score,sample,adapter.monitor_stage,ms)
+                        recording.on_sample(step,score,sample,adapter.monitor_stage,ms,chunk=chunk)
                         publish(step)
                         print(f"[DETECT] ep={ep} step={step} L={score['left_nll']:.3f} R={score['right_nll']:.3f} arms={arms} {ms:.1f}ms",flush=True)
                         return pending if pending is not None and pending.env_step==step else None
@@ -162,7 +162,7 @@ def main():
                     result=run_single_episode_monitored(adapter,policy,spec,
                         execute_steps=rc["execute_steps"],max_env_steps=rc["max_env_steps"],
                         post_success_steps=rc.get("post_success_steps",0),seed=None if seed is None else seed+ep,
-                        deterministic=pc.get("deterministic",True),on_frame=on_frame,on_stop=on_stop)
+                        deterministic=pc.get("deterministic",True),on_frame_with_chunk=on_frame,on_stop=on_stop)
                 results.append(result)
                 print(f"[EPISODE {ep+1}/{n}] {result}",flush=True)
         finally:

@@ -22,22 +22,29 @@ def _label(canvas,text,x,y,color=(230,230,230)):
     cv2.putText(canvas,text,(x,y),cv2.FONT_HERSHEY_SIMPLEX,.43,color,1,cv2.LINE_AA)
 
 
-def _history_plot(canvas,history,side,current_step,x,y,w,h,limit=None):
+def _nll_bounds(values, limit=None, *, include_limit_in_scale=True):
+    scale_values = [v for _, v in values]
+    if include_limit_in_scale and limit is not None:
+        scale_values.append(float(limit))
+    lo, hi = min(scale_values), max(scale_values)
+    pad = max((hi-lo)*.08, 1.)
+    return lo-pad, hi+pad
+
+
+def _history_plot(canvas,history,side,current_step,x,y,w,h,limit=None, *,
+                  include_limit_in_scale=True):
     import cv2
     values=[(step,score) for step,score in history[side] if score is not None]
     cv2.rectangle(canvas,(x,y),(x+w-1,y+h-1),(70,70,70),1)
     if not values:
         _label(canvas,"Waiting for history",x+12,y+30)
         return
-    scale_values=[v for _,v in values]+([float(limit)] if limit is not None else [])
-    lo,hi=min(scale_values),max(scale_values)
-    pad=max((hi-lo)*.08,1.)
-    lo,hi=lo-pad,hi+pad
+    lo,hi=_nll_bounds(values,limit,include_limit_in_scale=include_limit_in_scale)
     first=history[side][0][0]
     points=np.asarray([(x+48+(step-first)*(w-62)/max(current_step-first,1),
                         y+h-20-(score-lo)*(h-28)/(hi-lo))
                        for step,score in values],dtype=np.int32)
-    if limit is not None:
+    if limit is not None and lo <= limit <= hi:
         yy=int(y+h-20-(limit-lo)*(h-28)/(hi-lo))
         for xx in range(x+48,x+w-14,10):
             cv2.line(canvas,(xx,yy),(min(xx+5,x+w-14),yy),(80,80,230),1)
@@ -75,7 +82,10 @@ def render_panel(sample,roi,history,limits=None):
         limit=limits.get(side)
         suffix=f" | limit {limit:.2f}" if limit is not None else " | independent plot scale"
         _label(canvas,f"{side.upper()} NLL: {label}"+suffix,480,y+16)
-        _history_plot(canvas,history,side,sample["step"],480,y+22,550,142,limit)
+        # Match V1 score-only autoscaling in the live/video panel.
+        # The threshold value remains in the title; draw the line only in range.
+        _history_plot(canvas,history,side,sample["step"],480,y+22,550,142,limit,
+                      include_limit_in_scale=False)
     return cv2.cvtColor(canvas,cv2.COLOR_BGR2RGB)
 
 
@@ -116,7 +126,8 @@ def render_waiting(history, limits, step):
             _label(canvas,title,x,y+16)
         _label(canvas,"Waiting for monitor sample",8,y+84)
         _label(canvas,f"{s.upper()} NLL",480,y+16)
-        _history_plot(canvas,history,s,step,480,y+22,550,142,limits.get(s))
+        _history_plot(canvas,history,s,step,480,y+22,550,142,limits.get(s),
+                      include_limit_in_scale=False)
     return cv2.cvtColor(canvas,cv2.COLOR_BGR2RGB)
 
 def draw_status(canvas,status,arms):
