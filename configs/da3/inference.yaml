@@ -1,0 +1,9 @@
+dataset_root: null
+episode: 0
+frames: [0]
+camera: observation.images.left_wrist
+da3:
+  model: depth-anything/DA3MONO-LARGE
+  device: cuda:0
+npy_save: false
+output: outputs/da3/inspect_01
