@@ -27,18 +27,22 @@ def open_episode(root, data, ep):
         raise ValueError("Empty episode")
     return ds
 
-def episode_depths(cfg, episode, stride=1):
+def episode_depths(cfg, episode, stride=1, extra_indices=()):
     """Inspection only: sampled raw depths in memory, never used by training."""
     data = cfg["data"]
     root, meta, _ = open_expert(data, [episode])
     ds = open_episode(root, data, episode)
     estimator = DepthEstimator(cfg["da3"])
-    indices = sorted(set(range(0, len(ds), stride)) | {len(ds)-1})
+    if type(stride) is not int or stride < 1 or any(type(i) is not int or not 0 <= i < len(ds) for i in extra_indices):
+        raise ValueError("Invalid preview stride or frame index")
+    indices = sorted(set(range(0, len(ds), stride)) | {len(ds)-1} | set(extra_indices))
     arrays = {s: [] for s in SIDES}
     for i in indices:
         row = ds[i]
         for s in SIDES:
             arrays[s].append(estimator(rgb_uint8(row[data["cameras"][s]])))
+        if i % 50 == 0 or i == indices[-1]:
+            print(f"[DEPTH] episode={episode} frame={i+1}/{len(ds)}",flush=True)
     return indices, {s: np.stack(v) for s,v in arrays.items()}, float(meta.fps)
 
 def prepare_geometry(cfg):
