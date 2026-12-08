@@ -30,6 +30,9 @@ def configure_recording_gl(enabled):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--rollout-config",default="experiments/da3/hinge_chest_da3.yaml")
+    p.add_argument("--config",default="experiments/geometry_flow_dense_history/config.yaml",
+                   help="Read inference settings only; model temporal settings come from contract.json")
+    p.add_argument("--inference-stride",type=int,help="Override complete OOD detection interval in environment steps")
     p.add_argument("--model-dir",required=True)
     p.add_argument("--output",required=True)
     p.add_argument("--checkpoint")
@@ -41,7 +44,7 @@ def main():
     configure_recording_gl(args.record_video)
     # Keep all model/simulator imports after GL backend selection.
     from experiments.geometry_flow.common import load_config, write_json
-    from .detector import GeometryMonitor
+    from .detector import GeometryMonitor, positive_int
     from .viewer import live_overlay
     from .recording import EpisodeRecording, SceneRenderer
     from arbim.envs.duobench import DuoBenchAdapter,create_duobench_env
@@ -51,8 +54,12 @@ def main():
         print("[RECORD] MUJOCO_GL=egl PYOPENGL_PLATFORM=egl",flush=True)
     cfg=load_config(args.rollout_config)
     ec,pc,rc=(cfg[k] for k in ("env","policy","rollout"))
-    monitor=GeometryMonitor(args.model_dir,args.device,cfg["da3"]["device"],capture=args.live_view or args.record_video)
-    print(f"[FLOW] checkpoint={monitor.checkpoint_mode}",flush=True)
+    inference_cfg = load_config(args.config).get("inference", {})
+    inference_stride = positive_int(args.inference_stride if args.inference_stride is not None
+                                   else inference_cfg.get("inference_stride", 16), "inference_stride")
+    monitor=GeometryMonitor(args.model_dir,args.device,cfg["da3"]["device"],
+                            capture=args.live_view or args.record_video,inference_stride=inference_stride)
+    print(f"[FLOW] checkpoint={monitor.checkpoint_mode} inference_stride={inference_stride}",flush=True)
     tc=monitor.contract["temporal"]
     stride=tc["sampling_stride"]
     if type(stride) is not int or stride < 1 or ec["frequency"]!=tc["rollout_frequency"]:
@@ -85,6 +92,8 @@ def main():
                                       "model_dir":str(Path(args.model_dir).resolve()),
                                       "checkpoint":args.checkpoint or pc["checkpoint_path"],
                                       "flow_checkpoint":monitor.checkpoint_mode,
+                                      "inference":{"inference_stride":inference_stride},
+                                      "inference_config":str(Path(args.config).resolve()),
                                       "monitor_binarize_state_gripper":False,"live_view":args.live_view,"record_video":args.record_video,
                                       "render_backend_env":{"MUJOCO_GL":os.environ.get("MUJOCO_GL"),
                                                             "PYOPENGL_PLATFORM":os.environ.get("PYOPENGL_PLATFORM")}})
@@ -119,17 +128,18 @@ def main():
                     with record_context as recording, path.open("w",newline="") as f:
                         writer=csv.DictWriter(f,fieldnames=["sample_index","env_step","ready","left_nll","right_nll","monitor_ms"])
                         writer.writeheader()
+                        sample_index = 0
                         def on_frame(observation,step):
+                            nonlocal sample_index
                             raw=adapter.last_raw_observation
                             if recording:
                                 recording.on_frame(raw,step,adapter.monitor_stage)
-                            if step % stride:
-                                return
-                            sample_index=step // stride
                             start=time.perf_counter()
                             # Use raw state (not policy-binarized gripper) and aligned RGB.
                             score=monitor.observe(monitor_observation(raw,spec,ec["camera_map"]),step)
                             monitor_ms=(time.perf_counter()-start)*1000
+                            if score is None:
+                                return
                             writer.writerow({"sample_index":sample_index,"env_step":step,**score,
                                              "monitor_ms":monitor_ms})
                             f.flush()
@@ -138,6 +148,7 @@ def main():
                             if overlay:
                                 overlay.publish(monitor.last_sample,monitor.meta["roi"],
                                                 ep,sample_index,adapter.monitor_stage,monitor_ms)
+                            sample_index += 1
                         result=run_single_episode_da3(adapter,policy,spec,
                              execute_steps=rc["execute_steps"],max_env_steps=rc["max_env_steps"],
                              post_success_steps=rc.get("post_success_steps",0),

@@ -129,8 +129,8 @@ class EpisodeRecording:
         canvas[45:505,8:688] = _fit(scene,680,460)
         canvas[45:505,696:1032] = _fit(cameras["head_rgb"],336,460)
         if self.sample is None:
-            # Possible only for episodes already successful at reset.
-            _label(canvas,"No monitor sample",12,535)
+            # Warm-up and waiting for the first scheduled complete OOD tick.
+            _label(canvas,"Waiting for first complete OOD detection",12,535)
             monitor_step = sample_index = ready = ""
             for s in SIDES:
                 blank = np.zeros((504,1008,3),dtype=np.uint8)
@@ -168,7 +168,8 @@ class EpisodeRecording:
             "video_step_mapping":"frame_index.csv","raw_sample_step_mapping":"env_steps.npy",
             "scene":"fixed MuJoCo free camera, not native desktop window capture",
             "depth_color":"per monitor sample, visualization only",
-            "monitor_values":"held until next monitor sample; no future samples",
+            "monitor_values":"held until next complete OOD detection; no future samples",
+            "depth_samples":"current frame at each OOD detection, not all historical input depths",
             "complete":True,
         })
 
