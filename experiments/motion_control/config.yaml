@@ -1,0 +1,24 @@
+env:
+  backend: duobench
+  task: hinge_chest
+  headless: false
+  control_mode: joints
+  relative_to: none
+  frequency: 30
+  realtime: true
+  async_control: true
+  binary_gripper: true
+  gripper_threshold: 0.9
+  camera_resolution: [224, 224]
+seed: 42
+motion:
+  max_joint_step: 0.03
+  max_translation_step: 0.005
+  max_rotation_step_deg: 2
+  ik_position_tol: 0.002
+  ik_rotation_tol_deg: 2
+  max_path_steps: 1000
+recording:
+  root: outputs/motion_control/recordings
+  image_size: [224, 224]
+waypoint_file: outputs/motion_control/waypoints.json
