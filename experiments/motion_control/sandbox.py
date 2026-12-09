@@ -63,7 +63,7 @@ def run_shell(c, cfg):
             elif cmd == "rotate" and len(a) == 2:
                 c.rotate(side, a[0], float(a[1]))
             elif cmd == "goto" and len(a) == 6:
-                from rcs.common import Pose
+                from rcs._core.common import Pose
                 v = vector([float(x) for x in a], 6)
                 c.goto_pose(side, Pose(translation=v[:3], rpy_vector=np.deg2rad(v[3:])))
             elif cmd == "joint" and len(a) == 7:

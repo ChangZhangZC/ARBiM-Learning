@@ -200,7 +200,7 @@ class Controller:
         self._run_path(path)
 
     def translate(self, side, axis, meters):
-        from rcs.common import Pose
+        from rcs._core.common import Pose
         if axis not in ("x", "y", "z") or not math.isfinite(meters):
             raise ValueError("Expected x/y/z and finite meters")
         current = self.world_pose(side)
@@ -209,7 +209,7 @@ class Controller:
         self.goto_pose(side, Pose(translation=p, rotation=current.rotation_m()))
 
     def rotate(self, side, axis, degrees):
-        from rcs.common import Pose
+        from rcs._core.common import Pose
         from scipy.spatial.transform import Rotation
         if axis not in ("roll", "pitch", "yaw") or not math.isfinite(degrees):
             raise ValueError("Expected roll/pitch/yaw and finite degrees")
