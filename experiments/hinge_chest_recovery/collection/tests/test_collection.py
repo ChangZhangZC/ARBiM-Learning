@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 import numpy as np
-from experiments.hinge_chest_recovery.recorder import Episode, save_stage
-from experiments.hinge_chest_recovery.rollout import run
+from experiments.hinge_chest_recovery.collection.recorder import Episode, save_stage
+from experiments.hinge_chest_recovery.collection.rollout import run
 
 
 class Adapter:
