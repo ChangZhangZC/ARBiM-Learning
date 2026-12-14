@@ -27,6 +27,10 @@ def main():
     rc["num_episodes"] = n
     if recovery["resume_base_policy"] or recovery["max_attempts"] != 1:
         p.error("V1 supports one attempt and no resumption")
+    if recovery["trigger"] != {"arm": "left", "stop_mode": "immediate", "include_both_arms_ood": True}:
+        p.error("V1 requires immediate left-inclusive OOD trigger")
+    if recovery["anchor"] != {"mode": "current_joint_position", "keep_gripper_closed": True} or recovery["right_arm"]["mode"] != "hold_last_action":
+        p.error("Unsupported anchor or right-arm mode")
     if recovery["dataset"]["format"] != "npy":
         p.error("V1 only supports stage.npy")
     if recovery["output"]["record_video"]:
@@ -35,7 +39,10 @@ def main():
     # Keep the copied YAML unchanged; record the actual override.
     ec["async_control"] = False
     from arbim.rollout.eval_geometry_flow import configure_recording_gl
-    configure_recording_gl(bool(cfg["output"]["live_view"]))
+    configure_recording_gl(False)
+    # Native simulator GUI only; the copied eval overlay is not used.
+    cfg["output"]["live_view"] = False
+    cfg["output"]["record_video"] = False
     from arbim.envs.duobench import DuoBenchAdapter, create_duobench_env
     from arbim.policy.inference_rl100_dp2d import (
         load_inference_policy, seed_inference, prepare_observation, predict)
