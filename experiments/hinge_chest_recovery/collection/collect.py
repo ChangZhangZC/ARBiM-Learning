@@ -12,7 +12,7 @@ from .rollout import run
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--config", default="experiments/hinge_chest_recovery/config.yaml")
+    p.add_argument("--config", default="experiments/hinge_chest_recovery/collection/config.yaml")
     p.add_argument("--episodes", type=int)
     p.add_argument("--output")
     args = p.parse_args()

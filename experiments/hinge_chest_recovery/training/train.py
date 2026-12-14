@@ -7,7 +7,7 @@ from .dataset import STATE_NAMES, CAMERAS
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--config", default="experiments/hinge_chest_recovery/train.yaml")
+    p.add_argument("--config", default="experiments/hinge_chest_recovery/training/config.yaml")
     p.add_argument("--dataset")
     p.add_argument("--state", choices=tuple(STATE_NAMES))
     p.add_argument("--cameras", nargs="+", choices=CAMERAS)
