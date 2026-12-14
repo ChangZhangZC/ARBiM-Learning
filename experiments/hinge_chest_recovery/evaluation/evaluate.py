@@ -137,7 +137,9 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed):
                     monitor.reset()
                     decision.reset()
                     monitor_start = step
-                    score()
+                    arms = score()
+                    if arms and not activate(arms):
+                        return summary()
                     break
                 if active["gate"].steps >= routing["max_recovery_steps"]:
                     close_attempt("timeout")
@@ -195,7 +197,6 @@ def main():
     from arbim.geometry_flow.decision import ManualNLLStop
     from arbim.rollout.monitoring.observation import validate_monitor
     from arbim.policy.inference_rl100_dp2d import seed_inference
-    seed_inference(rc.get("seed"))
     base = load(cfg["policy"])
     validate_dataset_spec(base.spec, ec["camera_map"])
     if not 1 <= rc["execute_steps"] <= base.policy.n_action_steps:
@@ -213,6 +214,7 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     (out/"config_resolved.yaml").write_text(yaml.safe_dump(cfg,sort_keys=False))
     results = []
+    seed_inference(rc.get("seed"))
     env = create_duobench_env(ec)
     try:
         adapter = DuoBenchAdapter(env, base.spec, ec["camera_map"],
