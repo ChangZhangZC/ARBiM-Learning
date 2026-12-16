@@ -3,12 +3,12 @@ import argparse
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-import json
 import time
 import yaml
 import numpy as np
 
-from .recorder import Episode, save_stage
+from .recorder import Episode
+from .storage import EpisodeStore, write_summary
 from .rollout import run
 from .budget import resolve_target, collection_stats, stop_for_budget, progress_line
 
@@ -43,7 +43,7 @@ def main():
     if recovery["anchor"] != {"mode": "current_joint_position", "keep_gripper_closed": True} or recovery["right_arm"]["mode"] != "hold_last_action":
         p.error("Unsupported anchor or right-arm mode")
     if recovery["dataset"]["format"] != "npy":
-        p.error("V1 only supports stage.npy")
+        p.error("V1 only supports NPY recovery stages")
     record_video = recovery["output"].get("record_video", False)
     if type(record_video) is not bool:
         p.error("recovery.output.record_video must be boolean")
@@ -93,7 +93,20 @@ def main():
                               recovery["output"]["run_name"].replace("{timestep}", timestamp)))
     out.mkdir(parents=True, exist_ok=False)
     (out/"config_resolved.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
-    episodes, results = [], []
+    # Each committed NPY is a permanent, directly exportable stage.
+    # The old dataset.filename setting is accepted for YAML compatibility,
+    # but no aggregate file is produced.
+    store = EpisodeStore(out / "staging", ec["frequency"])
+    episodes, results = store.entries, []
+
+    def persist_summary(reason):
+        stats = collection_stats(results, episodes, n, target)
+        write_summary(out / "summary.json", {"attempts": results, **stats,
+                      "stop_reason": reason,
+                      "storage_format": "per_episode_npy",
+                      "staging_directory": str(store.directory.relative_to(out))})
+
+    persist_summary("running")
     stop_reason = "max_env_episodes_reached"
     print(progress_line(collection_stats(results, episodes, n, target)), flush=True)
     seed_inference(rc.get("seed"))
@@ -171,8 +184,10 @@ def main():
                                   planning_attempts=result["planning_attempts"],
                                   selected_grasp=result["selected_grasp"])
                     if not oracle.diagnostic_only and recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]:
-                        episodes.append(record.finish(result))
+                        store.append(record.finish(result))
                         status["saved"] = True
+                    # Release full RGB frame buffers; only counts stay in memory.
+                    del oracle, record
                 if video:
                     status["video"] = str(video.path.relative_to(out))
                     video.finish(status.get("failure_reason") or
@@ -181,6 +196,7 @@ def main():
                 print(f"[RECOVERY] {status}", flush=True)
             stats = collection_stats(results, episodes, n, target)
             print(progress_line(stats), flush=True)
+            persist_summary("running")
             reason = stop_for_budget(stats)
             if reason is not None:
                 stop_reason = reason
@@ -193,10 +209,12 @@ def main():
         raise
     finally:
         try:
-            save_stage(out/recovery["dataset"]["filename"], episodes, ec["frequency"])
+            # Preserve committed episodes even if interrupted between the
+            # part rename and the in-memory progress update.
+            store.refresh()
+            persist_summary(stop_reason)
+            print(f"[SAVE] episodes={len(episodes)} directory={store.directory}", flush=True)
             stats = collection_stats(results, episodes, n, target)
-            (out/"summary.json").write_text(json.dumps({"attempts": results,
-                **stats, "stop_reason": stop_reason}, indent=2))
             print(f"[COLLECTION END] reason={stop_reason}", flush=True)
             print(progress_line(stats), flush=True)
         finally:
