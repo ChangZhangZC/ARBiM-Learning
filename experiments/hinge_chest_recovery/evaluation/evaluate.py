@@ -162,6 +162,18 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed):
     return summary()
 
 
+def resolve_control_mode(env_cfg):
+    """Keep explicit YAML settings; default to the collector's fixed-rate mode."""
+    env_cfg.setdefault("async_control", True)
+    if type(env_cfg["async_control"]) is not bool:
+        raise ValueError("env.async_control must be boolean")
+    print(f"[CONTROL] async_control={env_cfg['async_control']} "
+          f"realtime={env_cfg.get('realtime', False)} frequency={env_cfg['frequency']}Hz", flush=True)
+    if not env_cfg["async_control"]:
+        print("[CONTROL] Warning: synchronous control waits for convergence; "
+              "physical time per action may differ from fixed-rate collection", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", default="experiments/hinge_chest_recovery/evaluation/config.yaml")
@@ -189,8 +201,8 @@ def main():
     active_routes = [route_for(arms, routing) for arms in (("left",),("right",),("left","right"))]
     required = {name for route in active_routes if route for name in route.values()
                 if name not in ("hold","base")}
-    # Match the collector timing; do not change copied YAML or original modules.
-    ec["async_control"] = False
+    # Honor the same fixed-rate control setting as collection.
+    resolve_control_mode(ec)
     cfg["output"]["live_view"] = cfg["output"]["record_video"] = False
     from arbim.envs.duobench import DuoBenchAdapter, create_duobench_env, validate_dataset_spec
     from arbim.geometry_flow.detector import GeometryMonitor
