@@ -20,8 +20,25 @@ advance by attempted episode index.
 Progress and summary.json report attempted episodes, left OOD episodes,
 recovery outcomes, saved successful/failed data, target status and stop
 reason. The existing stage.npy format, video, and recovery controller are
-unchanged. Data stays in memory until final save; large runs can exhaust RAM
-or disk, especially if failed episodes and videos are enabled. Ctrl+C
-uses the existing final-save path; forced process termination is not safe.
+unchanged. Each accepted recovery is immediately atomically written to a
+single-episode V1 NPY checkpoint inside the hidden .stage.npy.parts directory
+(default filename). Progress counts committed checkpoints, and summary.json
+is updated after each completed attempt. Only the active recovery's RGB
+frames and small progress metadata are retained during collection.
+
+Normal exit or Ctrl+C aggregates the committed checkpoints into the original
+single stage.npy and then removes the temporary parts. An interrupted or failed
+aggregate leaves the committed parts intact. A recovery interrupted before
+its checkpoint completes is not accepted. The aggregate still requires RAM
+for all selected trajectories and enough disk for both the parts and final
+file temporarily. If interrupted before the final stage exists, reconstruct
+from the stopped run directory:
+
+    python -m experiments.hinge_chest_recovery.collection.storage --run outputs/recovery/hinge_chest/run_...
+
+Manual recovery preserves the parts and refuses to overwrite an existing
+stage.npy. Alternatively, the individual parts are valid V1 stage files
+and can be passed directly to the existing training exporter (do not include
+both the aggregate and its parts, which would duplicate data).
 
     python -m pytest experiments/hinge_chest_recovery/collection/tests/test_budget.py -q

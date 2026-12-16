@@ -3,11 +3,11 @@ import argparse
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-import json
 import yaml
 import numpy as np
 
-from .recorder import Episode, save_stage
+from .recorder import Episode
+from .storage import EpisodeStore, write_summary
 from .rollout import run
 from .budget import resolve_target, collection_stats, stop_for_budget, progress_line
 
@@ -76,7 +76,17 @@ def main():
                               recovery["output"]["run_name"].replace("{timestep}", timestamp)))
     out.mkdir(parents=True, exist_ok=False)
     (out/"config_resolved.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
-    episodes, results = [], []
+    store = EpisodeStore(out / recovery["dataset"]["filename"], ec["frequency"])
+    episodes, results = store.entries, []
+    stage_finalized = False
+
+    def persist_summary(reason):
+        stats = collection_stats(results, episodes, n, target)
+        write_summary(out / "summary.json", {"attempts": results, **stats,
+                      "stop_reason": reason, "stage_finalized": stage_finalized,
+                      "checkpoint_directory": str(store.parts.relative_to(out))})
+
+    persist_summary("running")
     stop_reason = "max_env_episodes_reached"
     print(progress_line(collection_stats(results, episodes, n, target)), flush=True)
     env = create_duobench_env(ec)
@@ -149,8 +159,10 @@ def main():
                                   planning_attempts=result["planning_attempts"],
                                   selected_grasp=result["selected_grasp"])
                     if not oracle.diagnostic_only and recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]:
-                        episodes.append(record.finish(result))
+                        store.append(record.finish(result))
                         status["saved"] = True
+                    # Release full RGB frame buffers; only counts stay in memory.
+                    del oracle, record
                 if video:
                     status["video"] = str(video.path.relative_to(out))
                     video.finish(status.get("failure_reason") or
@@ -159,6 +171,7 @@ def main():
                 print(f"[RECOVERY] {status}", flush=True)
             stats = collection_stats(results, episodes, n, target)
             print(progress_line(stats), flush=True)
+            persist_summary("running")
             reason = stop_for_budget(stats)
             if reason is not None:
                 stop_reason = reason
@@ -171,10 +184,23 @@ def main():
         raise
     finally:
         try:
-            save_stage(out/recovery["dataset"]["filename"], episodes, ec["frequency"])
+            # Preserve committed episodes even if interrupted between the
+            # part rename and the in-memory progress update.
+            store.refresh()
+            persist_summary(stop_reason)
+            try:
+                print(f"[FINALIZE] episodes={len(episodes)} path={store.stage_path}", flush=True)
+                store.finalize()
+                stage_finalized = True
+            finally:
+                persist_summary(stop_reason)
+                if not stage_finalized:
+                    print(f"[SAVE] Finalization incomplete; committed checkpoints retained at {store.parts}", flush=True)
+            try:
+                store.cleanup()
+            except OSError as exc:
+                print(f"[SAVE] Final stage saved; checkpoint cleanup incomplete: {exc}", flush=True)
             stats = collection_stats(results, episodes, n, target)
-            (out/"summary.json").write_text(json.dumps({"attempts": results,
-                **stats, "stop_reason": stop_reason}, indent=2))
             print(f"[COLLECTION END] reason={stop_reason}", flush=True)
             print(progress_line(stats), flush=True)
         finally:
