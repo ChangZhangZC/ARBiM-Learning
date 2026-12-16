@@ -106,6 +106,7 @@ recovery:
   dataset:
     format: npy
     filename: stage.npy
+    target_success: null # null: fixed attempt budget; positive integer: successful saved trajectory target
     save_successful: true
     save_failed: true
   output:

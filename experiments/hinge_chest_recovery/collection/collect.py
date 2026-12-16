@@ -9,12 +9,14 @@ import numpy as np
 
 from .recorder import Episode, save_stage
 from .rollout import run
+from .budget import resolve_target, collection_stats, stop_for_budget, progress_line
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", default="experiments/hinge_chest_recovery/collection/config.yaml")
-    p.add_argument("--episodes", type=int)
+    p.add_argument("--episodes", type=int, help="Maximum environment episodes")
+    p.add_argument("--target-success", type=int, help="Stop after saving this many successful recoveries; overrides YAML")
     p.add_argument("--output")
     args = p.parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text())
@@ -26,6 +28,13 @@ def main():
     if n < 1:
         p.error("episodes must be positive")
     rc["num_episodes"] = n
+    try:
+        target = resolve_target(args.target_success, recovery["dataset"], recovery["grasp"])
+    except ValueError as exc:
+        p.error(str(exc))
+    recovery["dataset"]["target_success"] = target
+    if target is not None and target > n:
+        print(f"[COLLECTION] Warning: target {target} exceeds the maximum {n} episodes; target cannot be reached in this run", flush=True)
     if recovery["resume_base_policy"] or recovery["max_attempts"] != 1:
         p.error("V1 supports one attempt and no resumption")
     if recovery["trigger"] != {"arm": "left", "stop_mode": "immediate", "include_both_arms_ood": True}:
@@ -68,6 +77,8 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     (out/"config_resolved.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
     episodes, results = [], []
+    stop_reason = "max_env_episodes_reached"
+    print(progress_line(collection_stats(results, episodes, n, target)), flush=True)
     env = create_duobench_env(ec)
     adapter = None
     try:
@@ -114,7 +125,9 @@ def main():
 
                 ctx = run(adapter, policy, spec, cfg, seed, detect, predict_chunk,
                           on_frame=base_frame if video else None)
-                status = {"episode_index": ep, "reason": ctx["reason"], "step": ctx["step"]}
+                status = {"episode_index": ep, "reason": ctx["reason"], "step": ctx["step"], "saved": False}
+                if ctx["reason"] == "ood":
+                    status["ood_arms"] = list(ctx["event"].arms)
                 if ctx["reason"] == "ood" and "left" in ctx["event"].arms and ctx["last_action"] is not None:
                     event = ctx["event"]
                     print(f"[RECOVERY] takeover step={ctx['step']} arms={event.arms}", flush=True)
@@ -137,19 +150,33 @@ def main():
                                   selected_grasp=result["selected_grasp"])
                     if not oracle.diagnostic_only and recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]:
                         episodes.append(record.finish(result))
+                        status["saved"] = True
                 if video:
                     status["video"] = str(video.path.relative_to(out))
                     video.finish(status.get("failure_reason") or
                                  ("RECOVERY SUCCESS" if status.get("recovery_success") else status["reason"]))
                 results.append(status)
                 print(f"[RECOVERY] {status}", flush=True)
+            stats = collection_stats(results, episodes, n, target)
+            print(progress_line(stats), flush=True)
+            reason = stop_for_budget(stats)
+            if reason is not None:
+                stop_reason = reason
+                break
     except KeyboardInterrupt:
+        stop_reason = "interrupted"
         print("Interrupted; saving completed episodes", flush=True)
+    except Exception:
+        stop_reason = "error"
+        raise
     finally:
         try:
             save_stage(out/recovery["dataset"]["filename"], episodes, ec["frequency"])
+            stats = collection_stats(results, episodes, n, target)
             (out/"summary.json").write_text(json.dumps({"attempts": results,
-                "saved_episodes": len(episodes)}, indent=2))
+                **stats, "stop_reason": stop_reason}, indent=2))
+            print(f"[COLLECTION END] reason={stop_reason}", flush=True)
+            print(progress_line(stats), flush=True)
         finally:
             env.close()
     print(f"[OUTPUT] {out}", flush=True)
