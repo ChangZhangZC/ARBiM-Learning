@@ -105,7 +105,7 @@ recovery:
   resume_base_policy: false
   dataset:
     format: npy
-    filename: stage.npy
+    filename: stage.npy # legacy key; per-episode files are saved in staging/
     target_success: null # null: fixed attempt budget; positive integer: successful saved trajectory target
     save_successful: true
     save_failed: true

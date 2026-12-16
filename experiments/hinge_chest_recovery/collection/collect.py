@@ -42,7 +42,7 @@ def main():
     if recovery["anchor"] != {"mode": "current_joint_position", "keep_gripper_closed": True} or recovery["right_arm"]["mode"] != "hold_last_action":
         p.error("Unsupported anchor or right-arm mode")
     if recovery["dataset"]["format"] != "npy":
-        p.error("V1 only supports stage.npy")
+        p.error("V1 only supports NPY recovery stages")
     record_video = recovery["output"].get("record_video", False)
     if type(record_video) is not bool:
         p.error("recovery.output.record_video must be boolean")
@@ -76,15 +76,18 @@ def main():
                               recovery["output"]["run_name"].replace("{timestep}", timestamp)))
     out.mkdir(parents=True, exist_ok=False)
     (out/"config_resolved.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
-    store = EpisodeStore(out / recovery["dataset"]["filename"], ec["frequency"])
+    # Each committed NPY is a permanent, directly exportable stage.
+    # The old dataset.filename setting is accepted for YAML compatibility,
+    # but no aggregate file is produced.
+    store = EpisodeStore(out / "staging", ec["frequency"])
     episodes, results = store.entries, []
-    stage_finalized = False
 
     def persist_summary(reason):
         stats = collection_stats(results, episodes, n, target)
         write_summary(out / "summary.json", {"attempts": results, **stats,
-                      "stop_reason": reason, "stage_finalized": stage_finalized,
-                      "checkpoint_directory": str(store.parts.relative_to(out))})
+                      "stop_reason": reason,
+                      "storage_format": "per_episode_npy",
+                      "staging_directory": str(store.directory.relative_to(out))})
 
     persist_summary("running")
     stop_reason = "max_env_episodes_reached"
@@ -188,18 +191,7 @@ def main():
             # part rename and the in-memory progress update.
             store.refresh()
             persist_summary(stop_reason)
-            try:
-                print(f"[FINALIZE] episodes={len(episodes)} path={store.stage_path}", flush=True)
-                store.finalize()
-                stage_finalized = True
-            finally:
-                persist_summary(stop_reason)
-                if not stage_finalized:
-                    print(f"[SAVE] Finalization incomplete; committed checkpoints retained at {store.parts}", flush=True)
-            try:
-                store.cleanup()
-            except OSError as exc:
-                print(f"[SAVE] Final stage saved; checkpoint cleanup incomplete: {exc}", flush=True)
+            print(f"[SAVE] episodes={len(episodes)} directory={store.directory}", flush=True)
             stats = collection_stats(results, episodes, n, target)
             print(f"[COLLECTION END] reason={stop_reason}", flush=True)
             print(progress_line(stats), flush=True)

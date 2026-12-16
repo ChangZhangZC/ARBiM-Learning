@@ -2,37 +2,42 @@ import numpy as np
 import pytest
 
 from experiments.hinge_chest_recovery.collection import storage
+from experiments.hinge_chest_recovery.training.dataset import read_stage, validate_episode, CAMERAS, STATE
 
 
 def episode(index, success):
+    state = np.zeros((5, 16), dtype=np.float32)
     return {
-        "metadata": {"episode_index": index, "recovery_success": success},
-        "observations": {"rgb": np.full((3, 2, 2, 3), index, dtype=np.uint8)},
-        "actions": np.zeros((2, 16), dtype=np.float32),
+        "metadata": {"episode_index": index, "recovery_success": success,
+                     "anchor_left_joints": state[0, :7].copy(),
+                     "right_hold_action": state[0, 8:].copy()},
+        "observations": {STATE: state, **{
+            key: np.full((5, 2, 2, 3), index, dtype=np.uint8) for key in CAMERAS}},
+        "actions": np.zeros((4, 16), dtype=np.float32),
     }
 
 
-def test_checkpoint_and_final_schema(tmp_path):
-    store = storage.EpisodeStore(tmp_path / "stage.npy", 30)
+def test_per_episode_files_are_exporter_compatible(tmp_path):
+    store = storage.EpisodeStore(tmp_path / "staging", 30)
     store.append(episode(0, True))
     store.append(episode(4, False))
     assert len(store.paths()) == len(store.entries) == 2
     assert "observations" not in store.entries[0]
-    assert not store.stage_path.exists()
-    part = np.load(store.paths()[0], allow_pickle=True).item()
-    assert part["episodes"][0]["metadata"]["episode_index"] == 0
-    store.finalize()
-    result = np.load(store.stage_path, allow_pickle=True).item()
-    assert (result["format_version"], result["task"], result["fps"]) == (1, "hinge_chest", 30)
-    assert [e["metadata"]["episode_index"] for e in result["episodes"]] == [0, 4]
-    np.testing.assert_array_equal(result["episodes"][1]["observations"]["rgb"], 4)
-    store.cleanup()
-    assert not store.parts.exists()
-    assert store.stage_path.exists()
+    for path, index in zip(store.paths(), (0, 4)):
+        stage = read_stage(path)
+        assert (stage["format_version"], stage["task"], stage["fps"]) == (1, "hinge_chest", 30)
+        assert len(stage["episodes"]) == 1
+        item = stage["episodes"][0]
+        assert item["metadata"]["episode_index"] == index
+        n, shapes = validate_episode(item)
+        assert n == 4
+        assert all(shape == (2, 2, 3) for shape in shapes.values())
+        np.testing.assert_array_equal(item["observations"][CAMERAS[0]], index)
+    assert not (tmp_path / "stage.npy").exists()
 
 
 def test_failed_checkpoint_not_counted(tmp_path, monkeypatch):
-    store = storage.EpisodeStore(tmp_path / "stage.npy", 30)
+    store = storage.EpisodeStore(tmp_path / "staging", 30)
     store.append(episode(0, True))
 
     def fail(*args):
@@ -44,41 +49,44 @@ def test_failed_checkpoint_not_counted(tmp_path, monkeypatch):
     assert len(store.entries) == len(store.paths()) == 1
 
 
-def test_interrupted_finalization_keeps_parts(tmp_path, monkeypatch):
-    store = storage.EpisodeStore(tmp_path / "stage.npy", 30)
+def test_interrupted_next_write_retains_previous_file(tmp_path, monkeypatch):
+    store = storage.EpisodeStore(tmp_path / "staging", 30)
     store.append(episode(2, True))
-    original = storage.save_stage
 
     def interrupt(*args):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(storage, "save_stage", interrupt)
     with pytest.raises(KeyboardInterrupt):
-        store.finalize()
-    assert len(store.paths()) == 1
-    assert not store.stage_path.exists()
-    # A fresh process can recover the committed checkpoint.
-    monkeypatch.setattr(storage, "save_stage", original)
-    recovered = storage.EpisodeStore(store.stage_path, 30)
+        store.append(episode(3, True))
+    recovered = storage.EpisodeStore(store.directory, 30)
     recovered.refresh()
     assert recovered.entries == [{"metadata": {"recovery_success": True}}]
-    recovered.finalize()
-    assert recovered.stage_path.exists()
+    assert len(recovered.paths()) == 1
+    assert read_stage(recovered.paths()[0])["episodes"][0]["metadata"]["episode_index"] == 2
 
 
 def test_interrupt_after_rename_before_progress(tmp_path):
-    store = storage.EpisodeStore(tmp_path / "stage.npy", 30)
-    store.parts.mkdir()
-    storage.save_stage(store.parts / "episode_000003.npy", [episode(3, True)], 30)
+    store = storage.EpisodeStore(tmp_path / "staging", 30)
+    store.directory.mkdir()
+    storage.save_stage(store.directory / "episode_000003.npy", [episode(3, True)], 30)
+    (store.directory / "episode_000004.tmp").write_bytes(b"incomplete")
     assert store.entries == []
     store.refresh()
     assert store.entries == [{"metadata": {"recovery_success": True}}]
-    store.finalize()
-    assert len(np.load(store.stage_path, allow_pickle=True).item()["episodes"]) == 1
+    assert len(store.paths()) == 1
 
 
 def test_empty_run(tmp_path):
-    store = storage.EpisodeStore(tmp_path / "stage.npy", 30)
-    store.finalize()
-    store.cleanup()
-    assert np.load(store.stage_path, allow_pickle=True).item()["episodes"] == []
+    store = storage.EpisodeStore(tmp_path / "staging", 30)
+    store.refresh()
+    assert store.entries == []
+    assert not (tmp_path / "stage.npy").exists()
+
+
+def test_existing_episode_not_overwritten(tmp_path):
+    store = storage.EpisodeStore(tmp_path / "staging", 30)
+    store.append(episode(0, True))
+    with pytest.raises(FileExistsError):
+        store.append(episode(0, False))
+    assert read_stage(store.paths()[0])["episodes"][0]["metadata"]["recovery_success"] is True

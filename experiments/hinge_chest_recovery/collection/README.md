@@ -14,31 +14,33 @@ or environment episode budget. Normal task successes, skipped recoveries,
 and failed recoveries never count toward the target; failed data can still
 be stored using save_failed. The target requires save_successful: true
 and is incompatible with approach_only. Every run starts a fresh count;
-there is no automatic resume from earlier stage.npy files. Seeds still
+there is no automatic resume from earlier runs. Seeds still
 advance by attempted episode index.
 
 Progress and summary.json report attempted episodes, left OOD episodes,
 recovery outcomes, saved successful/failed data, target status and stop
-reason. The existing stage.npy format, video, and recovery controller are
-unchanged. Each accepted recovery is immediately atomically written to a
-single-episode V1 NPY checkpoint inside the hidden .stage.npy.parts directory
-(default filename). Progress counts committed checkpoints, and summary.json
-is updated after each completed attempt. Only the active recovery's RGB
-frames and small progress metadata are retained during collection.
+reason. Each accepted recovery is immediately written atomically as a
+permanent one-episode V1 stage file in the run's staging/ directory.
+Progress counts committed files and summary.json is updated after each
+completed attempt. Only the active recovery's RGB frames and small progress
+metadata are retained during collection.
 
-Normal exit or Ctrl+C aggregates the committed checkpoints into the original
-single stage.npy and then removes the temporary parts. An interrupted or failed
-aggregate leaves the committed parts intact. A recovery interrupted before
-its checkpoint completes is not accepted. The aggregate still requires RAM
-for all selected trajectories and enough disk for both the parts and final
-file temporarily. If interrupted before the final stage exists, reconstruct
-from the stopped run directory:
+Normal exit or Ctrl+C leaves all completed NPY files in staging/; there
+is no aggregate stage.npy, no final merge and no deletion of committed data.
+A recovery interrupted before its file is committed is not accepted.
+Existing YAML dataset.filename is accepted for backward compatibility but
+does not control the per-episode filenames.
 
-    python -m experiments.hinge_chest_recovery.collection.storage --run outputs/recovery/hinge_chest/run_...
+The original training exporter accepts multiple V1 stage files directly.
+For a completed or stopped run, pass the shell-expanded file list:
 
-Manual recovery preserves the parts and refuses to overwrite an existing
-stage.npy. Alternatively, the individual parts are valid V1 stage files
-and can be passed directly to the existing training exporter (do not include
-both the aggregate and its parts, which would duplicate data).
+    python -m experiments.hinge_chest_recovery.training.dataset --stage outputs/recovery/hinge_chest/run_.../staging/episode_*.npy --output outputs/recovery/hinge_chest/lerobot_left
+
+The exporter filters unsuccessful recovery episodes and validates FPS,
+camera shapes and action/state contracts. Older aggregate stage.npy files
+remain supported by the same exporter; do not pass overlapping sources.
+Use only trusted local NPY files (pickle-backed). If an old synchronous
+run and a fixed-rate run have the same nominal FPS, that alone does not
+establish compatible physical time intervals.
 
     python -m pytest experiments/hinge_chest_recovery/collection/tests/test_budget.py -q
