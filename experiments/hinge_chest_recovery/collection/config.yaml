@@ -76,7 +76,8 @@ recovery:
     lift_height: 0.10
     # World-z offset from the object body origin to TCP; calibrate in simulator.
     tcp_height_offset: 0.02
-    # Object-relative downward orientation, same convention as DuoBench grasp demo.
+    # World-down TCP +Z; object horizontal heading sets the candidate yaw.
+    approach_only: false # true: test position-only move above object; no training data
     yaw_candidates_deg: [0, 90, 180, 270]
     open_hold_steps: 5
     close_hold_steps: 15
