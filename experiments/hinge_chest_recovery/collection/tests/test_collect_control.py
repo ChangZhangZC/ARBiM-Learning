@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 
-import numpy as np
+import json
 import pytest
 import yaml
 
@@ -105,4 +105,5 @@ def test_control_mode_and_detection_logging(monkeypatch, tmp_path, capsys, confi
     assert "[DETECT] ep=0 step=16 L=1.000 R=1.000 arms=()" in log
     assert "[DETECT] ep=0 step=32 L=1.000 R=3.000 arms=('right',)" in log
     assert "right-only ignored" in log
-    assert np.load(out / "stage.npy", allow_pickle=True).item()["episodes"] == []
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["saved_episodes"] == 0
