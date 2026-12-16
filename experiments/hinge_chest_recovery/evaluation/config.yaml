@@ -10,7 +10,7 @@ env:
   frequency: 30
   camera_resolution: null        # null=RCS native (currently 1280x720); [1920, 1080] for Full HD
   realtime: true
-  async_control: true
+  async_control: true           # fixed-rate physics, matching collection; honored by evaluation
 
   binary_gripper: true
   binarize_state_gripper: true    # RCS lerobot-convert --binarize-gripper
