@@ -88,6 +88,10 @@ def main():
             latest_score = (step, score.get("left_nll"), score.get("right_nll"))
             arms = tuple(decision.update(score)["ood_arms"])
             if arms:
+                print(f"[OOD] step={step} arms={arms} L={score['left_nll']:.3f} R={score['right_nll']:.3f}", flush=True)
+                if "left" not in arms:
+                    print("[OOD] right-only ignored by left recovery collector", flush=True)
+                    return None
                 return OODEvent(step, arms, score["left_nll"], score["right_nll"])
             return None
 
@@ -113,6 +117,8 @@ def main():
                 status = {"episode_index": ep, "reason": ctx["reason"], "step": ctx["step"]}
                 if ctx["reason"] == "ood" and "left" in ctx["event"].arms and ctx["last_action"] is not None:
                     event = ctx["event"]
+                    print(f"[RECOVERY] takeover step={ctx['step']} arms={event.arms}", flush=True)
+                    status["ood_arms"] = list(event.arms)
                     obs, last = ctx["observation"], ctx["last_action"]
                     scene = Scene(adapter, recovery)
                     record = Episode(obs, {"episode_index": ep, "seed": seed,
@@ -122,11 +128,14 @@ def main():
                         "right_hold_action": last[8:].copy(), "object_pose_start": scene.object_pose()})
                     oracle = Oracle(adapter, scene, recovery, obs, last, record,
                         on_step=(lambda k, info: video.frame(adapter.last_raw_observation,
-                            ctx["step"] + k, info.get("stage", "?"), "RECOVERY_LEFT", latest_score)) if video else None)
+                            ctx["step"] + k, info.get("stage", "?"), "RECOVERY_LEFT " + oracle.phase, latest_score)) if video else None)
                     result = oracle.recover()
                     status.update(recovery_success=result["recovery_success"],
-                                  failure_reason=result["failure_reason"], recovery_steps=oracle.steps)
-                    if recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]:
+                                  failure_reason=result["failure_reason"], recovery_steps=oracle.steps,
+                                  failure_phase=result["failure_phase"],
+                                  planning_attempts=result["planning_attempts"],
+                                  selected_grasp=result["selected_grasp"])
+                    if not oracle.diagnostic_only and recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]:
                         episodes.append(record.finish(result))
                 if video:
                     status["video"] = str(video.path.relative_to(out))
