@@ -15,9 +15,10 @@ def pose_error(a, b):
 
 
 class Oracle:
-    def __init__(self, adapter, scene, cfg, observation, last_action, record):
+    def __init__(self, adapter, scene, cfg, observation, last_action, record, *, on_step=None):
         self.adapter, self.scene, self.cfg = adapter, scene, cfg
         self.obs, self.record = observation, record
+        self.on_step = on_step
         self.anchor = np.array(observation["observation.state"][:7], np.float64)
         self.right_initial = np.array(observation["observation.state"][8:15])
         self.target = np.asarray(last_action, np.float64).copy()
@@ -84,6 +85,8 @@ class Oracle:
             self.record.append(a, obs, reward, terminated, truncated, info)
             self.obs, self.target = obs, a.copy()
             self.steps += 1
+            if self.on_step is not None:
+                self.on_step(self.steps, info)
             if terminated or truncated:
                 raise RecoveryFailure("native_terminal")
             if self.val["collision_check"] and self.scene.unexpected(self.scene.data, allow_object) is not None:

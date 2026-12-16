@@ -110,4 +110,4 @@ recovery:
   output:
     directory: outputs/recovery/hinge_chest
     run_name: run_{timestep}
-    record_video: false
+    record_video: false # true: one three-camera MP4 per full episode (including recovery)

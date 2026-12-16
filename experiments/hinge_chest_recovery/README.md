@@ -28,7 +28,12 @@ RCS FK/IK, discrete waypoint collision screening on scratch MjData,
 and live contact/hold checks. No live qpos writes or reset at takeover.
 Synchronous control is required for the entire collection run (recorded in
 resolved config); this can change timing relative to original eval.
-Native GUI via env.headless; no Flow overlay/video.
+Native GUI via env.headless; no Flow feature overlay. Set
+`recovery.output.record_video: true` to save one three-camera MP4 per episode
+under `videos/episode_XXXXXX.mp4`, including normal execution, OOD and recovery.
+Video frames are streamed at env.frequency, with phase, step, stage and last
+NLL sample annotated. Failed attempts are recorded even if save_failed is false.
+No changes to the stage.npy contract; video is diagnostic and disabled by default.
 
 Output: one stage.npy per run with T+1 HWC uint8 observations (three cameras,
 16D state) and T 16D commands, metadata and transition labels.

@@ -4,7 +4,7 @@ import numpy as np
 from .recorder import snapshot
 
 
-def run(adapter, policy, spec, cfg, seed, detect, predict_chunk):
+def run(adapter, policy, spec, cfg, seed, detect, predict_chunk, *, on_frame=None):
     """detect(obs, step, info) returns OODEvent or None; no reset on takeover."""
     rc = cfg["rollout"]
     limit = rc["max_env_steps"]
@@ -24,6 +24,8 @@ def run(adapter, policy, spec, cfg, seed, detect, predict_chunk):
                 "observation": snapshot(obs), "last_action": last, "info": info}
 
     event = detect(obs, step, info)
+    if on_frame is not None:
+        on_frame(step, info, event)
     if event is not None:
         return stopped(event)
     while step < limit:
@@ -40,6 +42,8 @@ def run(adapter, policy, spec, cfg, seed, detect, predict_chunk):
             step += 1
             history.append(snapshot(obs))
             event = detect(obs, step, info)
+            if on_frame is not None:
+                on_frame(step, info, event)
             if truncated or terminated:
                 return {"reason": "success" if info.get("success") else "terminal",
                         "step": step}

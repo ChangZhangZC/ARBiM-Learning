@@ -1,5 +1,6 @@
 """Collect recovery-only demonstrations; no training or learned routing."""
 import argparse
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 import json
@@ -33,14 +34,15 @@ def main():
         p.error("Unsupported anchor or right-arm mode")
     if recovery["dataset"]["format"] != "npy":
         p.error("V1 only supports stage.npy")
-    if recovery["output"]["record_video"]:
-        p.error("Recovery video is not supported; use live_view/native GUI")
+    record_video = recovery["output"].get("record_video", False)
+    if type(record_video) is not bool:
+        p.error("recovery.output.record_video must be boolean")
     # Synchronous control is intentionally required for deterministic takeover.
     # Keep the copied YAML unchanged; record the actual override.
     ec["async_control"] = False
     from arbim.rollout.eval_geometry_flow import configure_recording_gl
     configure_recording_gl(False)
-    # Native simulator GUI only; the copied eval overlay is not used.
+    # Keep the native simulator GUI/backend unchanged. Encoding uses existing RGB frames.
     cfg["output"]["live_view"] = False
     cfg["output"]["record_video"] = False
     from arbim.envs.duobench import DuoBenchAdapter, create_duobench_env
@@ -51,6 +53,7 @@ def main():
     from arbim.rollout.monitoring.observation import monitor_observation, validate_monitor
     from .privileged import Scene
     from .oracle import Oracle
+    from .video import EpisodeVideo
     policy, spec, _ = load_inference_policy(pc["checkpoint_path"], device=pc["device"],
         weights=pc.get("weights", "raw"), n_action_steps=pc.get("n_action_steps"),
         num_inference_steps=pc.get("num_inference_steps"))
@@ -72,13 +75,17 @@ def main():
             binarize_state_gripper=ec.get("binarize_state_gripper", True),
             gripper_threshold=ec.get("gripper_threshold", .9))
         seed_inference(rc.get("seed"))
+        latest_score = None
+
         def detect(obs, step, info):
+            nonlocal latest_score
             if not monitor.needs_observation(step):
                 return None
             score = monitor.observe(monitor_observation(adapter.last_raw_observation,
                                     spec, ec["camera_map"]), step)
             if score is None:
                 return None
+            latest_score = (step, score.get("left_nll"), score.get("right_nll"))
             arms = tuple(decision.update(score)["ood_arms"])
             if arms:
                 return OODEvent(step, arms, score["left_nll"], score["right_nll"])
@@ -94,25 +101,39 @@ def main():
             seed = None if rc.get("seed") is None else rc["seed"]+ep
             monitor.reset()
             decision.reset()
-            ctx = run(adapter, policy, spec, cfg, seed, detect, predict_chunk)
-            status = {"episode_index": ep, "reason": ctx["reason"], "step": ctx["step"]}
-            if ctx["reason"] == "ood" and "left" in ctx["event"].arms and ctx["last_action"] is not None:
-                event = ctx["event"]
-                obs, last = ctx["observation"], ctx["last_action"]
-                scene = Scene(adapter, recovery)
-                record = Episode(obs, {"episode_index": ep, "seed": seed,
-                    "detection_step": event.env_step, "stop_step": ctx["step"],
-                    "ood_arms": list(event.arms), "left_nll": float(event.left_nll),
-                    "right_nll": float(event.right_nll), "anchor_left_joints": obs[spec["state_key"]][:7].copy(),
-                    "right_hold_action": last[8:].copy(), "object_pose_start": scene.object_pose()})
-                oracle = Oracle(adapter, scene, recovery, obs, last, record)
-                result = oracle.recover()
-                status.update(recovery_success=result["recovery_success"],
-                              failure_reason=result["failure_reason"], recovery_steps=oracle.steps)
-                if recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]:
-                    episodes.append(record.finish(result))
-            results.append(status)
-            print(f"[RECOVERY] {status}", flush=True)
+            latest_score = None
+            path = out / "videos" / f"episode_{ep:06d}.mp4"
+            with (EpisodeVideo(path, ec["frequency"]) if record_video else nullcontext()) as video:
+                def base_frame(step, info, event):
+                    phase = "OOD STOP: " + ",".join(event.arms) if event is not None else "BASE POLICY"
+                    video.frame(adapter.last_raw_observation, step, info.get("stage", "?"), phase, latest_score)
+
+                ctx = run(adapter, policy, spec, cfg, seed, detect, predict_chunk,
+                          on_frame=base_frame if video else None)
+                status = {"episode_index": ep, "reason": ctx["reason"], "step": ctx["step"]}
+                if ctx["reason"] == "ood" and "left" in ctx["event"].arms and ctx["last_action"] is not None:
+                    event = ctx["event"]
+                    obs, last = ctx["observation"], ctx["last_action"]
+                    scene = Scene(adapter, recovery)
+                    record = Episode(obs, {"episode_index": ep, "seed": seed,
+                        "detection_step": event.env_step, "stop_step": ctx["step"],
+                        "ood_arms": list(event.arms), "left_nll": float(event.left_nll),
+                        "right_nll": float(event.right_nll), "anchor_left_joints": obs[spec["state_key"]][:7].copy(),
+                        "right_hold_action": last[8:].copy(), "object_pose_start": scene.object_pose()})
+                    oracle = Oracle(adapter, scene, recovery, obs, last, record,
+                        on_step=(lambda k, info: video.frame(adapter.last_raw_observation,
+                            ctx["step"] + k, info.get("stage", "?"), "RECOVERY_LEFT", latest_score)) if video else None)
+                    result = oracle.recover()
+                    status.update(recovery_success=result["recovery_success"],
+                                  failure_reason=result["failure_reason"], recovery_steps=oracle.steps)
+                    if recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]:
+                        episodes.append(record.finish(result))
+                if video:
+                    status["video"] = str(video.path.relative_to(out))
+                    video.finish(status.get("failure_reason") or
+                                 ("RECOVERY SUCCESS" if status.get("recovery_success") else status["reason"]))
+                results.append(status)
+                print(f"[RECOVERY] {status}", flush=True)
     except KeyboardInterrupt:
         print("Interrupted; saving completed episodes", flush=True)
     finally:
