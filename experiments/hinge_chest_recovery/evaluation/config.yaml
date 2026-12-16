@@ -83,6 +83,7 @@ routing:
     left_ood: {left: recovery_left, right: hold}
     right_ood: abort
     both_ood: {left: recovery_left, right: hold}
+  ood_pause_seconds: 5.0 # wall-clock pause; no simulation steps or extra actions
   execute_steps: 4 # maximum per recovery chunk; shortest active policy wins
   max_recovery_steps: 500 # per attempt
   max_attempts: 2 # per environment episode
@@ -103,5 +104,5 @@ routing:
   output:
     directory: outputs/recovery/hinge_chest/eval
     run_name: run_{timestep}
-    live_view: false # native simulator GUI via env.headless
-    record_video: false # this experiment saves metrics only
+    live_view: true # reuse mature Geometry Flow MuJoCo overlay
+    record_video: true # reuse mature RGB/synchronized MP4 and NLL plots
