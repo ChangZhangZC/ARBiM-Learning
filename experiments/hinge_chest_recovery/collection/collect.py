@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 import json
+import time
 import yaml
 import numpy as np
 
@@ -46,9 +47,17 @@ def main():
     record_video = recovery["output"].get("record_video", False)
     if type(record_video) is not bool:
         p.error("recovery.output.record_video must be boolean")
-    # Synchronous control is intentionally required for deterministic takeover.
-    # Keep the copied YAML unchanged; record the actual override.
-    ec["async_control"] = False
+    # Preserve the same fixed-rate simulator control as Geometry Flow Eval
+    # by default. Immediate takeover is already enforced by rollout.run:
+    # no more base actions are submitted after the left-inclusive OOD event.
+    ec.setdefault("async_control", True)
+    if type(ec["async_control"]) is not bool:
+        p.error("env.async_control must be boolean")
+    print(f"[CONTROL] async_control={ec['async_control']} realtime={ec.get('realtime', False)} "
+          f"frequency={ec['frequency']}Hz", flush=True)
+    if not ec["async_control"]:
+        print("[CONTROL] Warning: synchronous control waits for convergence; "
+              "physical time per action may vary from the fixed-rate Eval", flush=True)
     from arbim.rollout.eval_geometry_flow import configure_recording_gl
     configure_recording_gl(False)
     # Keep the native simulator GUI/backend unchanged. Encoding uses existing RGB frames.
@@ -63,14 +72,22 @@ def main():
     from .privileged import Scene
     from .oracle import Oracle
     from .video import EpisodeVideo
+    # Match the original Eval initialization order.
+    decision = ManualNLLStop(ic["left_nll_threshold"], ic["right_nll_threshold"],
+                             ic.get("nll_consecutive", 1))
+    monitor = GeometryMonitor(fc["model_dir"], fc["device"], cfg["da3"]["device"],
+        capture=False, inference_stride=ic["inference_stride"])
     policy, spec, _ = load_inference_policy(pc["checkpoint_path"], device=pc["device"],
         weights=pc.get("weights", "raw"), n_action_steps=pc.get("n_action_steps"),
         num_inference_steps=pc.get("num_inference_steps"))
-    monitor = GeometryMonitor(fc["model_dir"], fc["device"], cfg["da3"]["device"],
-        capture=False, inference_stride=ic["inference_stride"])
     validate_monitor(monitor, spec, ec)
-    decision = ManualNLLStop(ic["left_nll_threshold"], ic["right_nll_threshold"],
-                             ic.get("nll_consecutive", 1))
+    print(f"[FLOW] checkpoint={monitor.checkpoint_mode} temporal={monitor.contract['temporal']} "
+          f"inference_stride={monitor.history.inference_stride}", flush=True)
+    print(f"[OOD] limits={decision.limits} consecutive={decision.consecutive} "
+          "stop_on_ood=True left-inclusive immediate takeover", flush=True)
+    print(f"[BASE] checkpoint={pc['checkpoint_path']} model_dir={fc['model_dir']} "
+          f"seed={rc.get('seed')} execute_steps={rc['execute_steps']} "
+          f"deterministic={pc.get('deterministic', True)}", flush=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     out = Path(args.output or (Path(recovery["output"]["directory"]) /
                               recovery["output"]["run_name"].replace("{timestep}", timestamp)))
@@ -79,25 +96,30 @@ def main():
     episodes, results = [], []
     stop_reason = "max_env_episodes_reached"
     print(progress_line(collection_stats(results, episodes, n, target)), flush=True)
+    seed_inference(rc.get("seed"))
     env = create_duobench_env(ec)
     adapter = None
     try:
         adapter = DuoBenchAdapter(env, spec, ec["camera_map"],
             binarize_state_gripper=ec.get("binarize_state_gripper", True),
             gripper_threshold=ec.get("gripper_threshold", .9))
-        seed_inference(rc.get("seed"))
         latest_score = None
 
         def detect(obs, step, info):
             nonlocal latest_score
             if not monitor.needs_observation(step):
                 return None
+            started = time.perf_counter()
             score = monitor.observe(monitor_observation(adapter.last_raw_observation,
                                     spec, ec["camera_map"]), step)
+            ms = (time.perf_counter() - started) * 1000
             if score is None:
                 return None
             latest_score = (step, score.get("left_nll"), score.get("right_nll"))
             arms = tuple(decision.update(score)["ood_arms"])
+            # Same detection-tick log as the original Eval, including normal NLLs.
+            print(f"[DETECT] ep={ep} step={step} L={score['left_nll']:.3f} "
+                  f"R={score['right_nll']:.3f} arms={arms} {ms:.1f}ms", flush=True)
             if arms:
                 print(f"[OOD] step={step} arms={arms} L={score['left_nll']:.3f} R={score['right_nll']:.3f}", flush=True)
                 if "left" not in arms:
