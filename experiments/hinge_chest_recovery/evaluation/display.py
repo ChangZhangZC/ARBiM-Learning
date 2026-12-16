@@ -38,7 +38,9 @@ class EvaluationDisplay:
     def status(self, status, step, arms=()):
         changed = (status, tuple(arms)) != (self.recording.status, self.recording.arms)
         self.recording.set_status(status, arms)
-        if changed or step == 0:
+        # During recovery there are no fresh Flow samples; refresh the step
+        # label periodically while keeping the last actual NLL sample visible.
+        if changed or step == 0 or (status == "RECOVERY" and step % 16 == 0):
             self.publish(step)
 
     def restart(self, step):
