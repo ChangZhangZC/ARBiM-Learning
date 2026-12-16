@@ -44,3 +44,24 @@ run and a fixed-rate run have the same nominal FPS, that alone does not
 establish compatible physical time intervals.
 
     python -m pytest experiments/hinge_chest_recovery/collection/tests/test_budget.py -q
+
+## Control-mode parity with Geometry Flow Eval
+
+Use `env.async_control: true` and the same frequency, camera settings,
+checkpoint, model directory, seed, action chunk length and NLL settings as
+the original Eval. The collector no longer forces synchronous control;
+explicit false is honored but warned about. RCS synchronous mode can emit
+`Max convergence steps reached!` from its simulation convergence loop.
+Both base and recovery use the selected environment control mode; there is
+no hidden mode switch at OOD. Immediate left-inclusive takeover still
+stops submitting base actions before the next environment step.
+
+Startup logs show [CONTROL], [FLOW], [OOD] and [BASE]. Every complete
+Geometry Flow detection window emits [DETECT], including normal NLLs.
+To compare with Eval, use matching configurations and retain stdout (tee).
+The intentional differences remain: right-only OOD is ignored during
+left collection, and takeover is immediate rather than chunk-boundary.
+Async execution may change recovery tracking, grasp settling and return
+errors compared with earlier synchronous demos. Revalidate those before
+large-scale collection; do not mix timing regimes without accounting for
+physical time per step. No IK tolerances or recovery paths are changed.
