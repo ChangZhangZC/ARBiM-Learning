@@ -33,7 +33,8 @@ class TakeoverAdapter:
         self.step_count = 0
         self.last_action = None
         self.observation, self.info = obs, info
-        self.trace = [{"step": 0, "phase": "base", "state": np.asarray(obs[self.state_key]).tolist()}]
+        self.trace.clear()
+        self.trace.append({"step": 0, "phase": "base", "state": np.asarray(obs[self.state_key]).tolist()})
         return obs, info
 
     def step(self, action, *, phase="base"):
@@ -43,8 +44,10 @@ class TakeoverAdapter:
         self.last_action = sent
         self.observation, self.info = obs, info
         self.step_count += 1
+        effective = sent.copy()
+        effective[[7, 15]] = np.clip(effective[[7, 15]], 0., 1.)
         self.trace.append({"step": self.step_count, "phase": phase,
-                           "action": sent.tolist(),
+                           "action": sent.tolist(), "effective_action": effective.tolist(),
                            "state": np.asarray(obs[self.state_key]).tolist(),
                            "success": bool(info.get("success", False))})
         return obs, reward, terminated, truncated, info
@@ -66,6 +69,8 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
     events = []
     attempts = []
     chunks_log = []
+    if trace is not None:
+        trace.update(steps=boundary.trace, recovery_chunks=chunks_log)
     stop = ic.get("stop_on_ood", True)
 
     def on_frame(obs, step, chunk):
@@ -116,8 +121,6 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
         execute_steps=rc["execute_steps"], max_env_steps=rc["max_env_steps"],
         post_success_steps=rc.get("post_success_steps", 0), seed=seed,
         deterministic=base.deterministic, on_frame_with_chunk=on_frame, on_stop=on_stop)
-    if trace is not None:
-        trace.update(steps=boundary.trace, recovery_chunks=chunks_log)
     step = boundary.step_count
     if step != native["episode_steps"]:
         raise RuntimeError("Native rollout boundary step mismatch")
@@ -127,10 +130,13 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
     result = native["stop_reason"]
 
     def summary():
+        stage = boundary.info.get("stage")
+        if isinstance(stage, np.generic):
+            stage = stage.item()
         return {"success": success, "native_success": native_success,
                 "reason": result, "steps": step, "return": total_reward,
                 "events": events, "recoveries": attempts,
-                "final_stage": boundary.info.get("stage"), "base": native}
+                "final_stage": stage, "base": native}
 
     # A pending event at a successful/terminal frame is not a native OOD stop.
     if not native["ood_stopped"] or not routing["enabled"]:
@@ -319,14 +325,16 @@ def main():
                                           monitor.meta["roi"], decision.limits,
                                           record_video=record_video, live_view=live_view)
                                      if live_view or record_video else nullcontext(None))
-                with recording_context as recording:
-                    display = EvaluationDisplay(recording, overlay, ep) if recording is not None else None
-                    trace = {}
-                    item = evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed,
-                                            display=display, trace=trace)
+                trace = {}
                 trace_dir = out / f"episode_{ep:06d}"
-                trace_dir.mkdir(exist_ok=True)
-                (trace_dir / "trace.json").write_text(json.dumps(trace, indent=2))
+                try:
+                    with recording_context as recording:
+                        display = EvaluationDisplay(recording, overlay, ep) if recording is not None else None
+                        item = evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed,
+                                                display=display, trace=trace)
+                finally:
+                    trace_dir.mkdir(exist_ok=True)
+                    (trace_dir / "trace.json").write_text(json.dumps(trace, indent=2))
                 results.append({"episode":ep,"seed":seed,**item})
                 print(f"[EPISODE] {ep} {item['reason']} success={item['success']}",flush=True)
         finally:
