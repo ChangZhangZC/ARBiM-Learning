@@ -2,6 +2,9 @@
 import argparse
 from datetime import datetime
 import json
+import math
+import time
+from contextlib import nullcontext
 from pathlib import Path
 import numpy as np
 import yaml
@@ -10,7 +13,7 @@ from .policies import load
 from .metrics import snapshot
 
 
-def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed):
+def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, display=None):
     rc, ic, routing = cfg["rollout"], cfg["inference"], cfg["routing"]
     obs, info = adapter.reset(seed=seed)
     base.reset(obs)
@@ -25,6 +28,9 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed):
     total_reward = 0.
     state_key = base.spec["state_key"]
     success_step = 0 if info.get("success", False) else None
+    if display is not None:
+        display.frame(adapter.last_raw_observation, step, info.get("stage"))
+        display.status("WARMUP", step)
 
     def summary():
         return {"success": bool(info.get("success", False)), "reason": result,
@@ -36,11 +42,26 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed):
         local = step - monitor_start
         if not monitor.needs_observation(local):
             return ()
+        started = time.perf_counter()
         value = monitor.observe(monitor_observation(adapter.last_raw_observation,
                         base.spec, cfg["env"]["camera_map"]), local)
+        ms = (time.perf_counter() - started) * 1000
+        if display is not None:
+            sample = monitor.last_sample
+            if sample is not None and sample["step"] != local:
+                sample = None
+            if value is not None or sample is not None:
+                display.sample(step, value if value is not None else sample["score"],
+                               sample, info.get("stage"), ms)
         if value is None:
             return ()
         arms = tuple(decision.update(value)["ood_arms"])
+        if display is not None:
+            if arms:
+                display.status("OOD STOP" if ic.get("stop_on_ood", True) else "OOD SHADOW",
+                               step, arms)
+            elif value["ready"]:
+                display.status("RUNNING", step)
         print(f"[DETECT] step={step} L={value['left_nll']:.3f} R={value['right_nll']:.3f} arms={arms}", flush=True)
         if arms:
             events.append({"step": step, "arms": list(arms),
@@ -49,6 +70,14 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed):
 
     def activate(arms):
         nonlocal active, result
+        # Pause wall-clock only: no adapter.step, new observations, or predictions.
+        # Publish the stopped frame before waiting; hold the exact takeover state.
+        seconds = routing.get("ood_pause_seconds", 5.0)
+        if display is not None:
+            display.status("OOD STOP", step, arms)
+        print(f"[OOD PAUSE] step={step} arms={arms} seconds={seconds:g}", flush=True)
+        if seconds > 0:
+            time.sleep(seconds)
         route = route_for(arms, routing)
         if route is None or last is None:
             result = "ood_unrouted"
@@ -116,6 +145,10 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed):
             obs, reward, terminated, truncated, info = adapter.step(last)
             step += 1
             total_reward += float(reward)
+            if display is not None:
+                display.frame(adapter.last_raw_observation, step, info.get("stage"))
+                if active is not None:
+                    display.status("RECOVERY", step, active["attempt"]["arms"])
             base.observe(obs)
             if info.get("success") and success_step is None:
                 success_step = step
@@ -137,6 +170,8 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed):
                     monitor.reset()
                     decision.reset()
                     monitor_start = step
+                    if display is not None:
+                        display.restart(step)
                     arms = score()
                     if arms and not activate(arms):
                         return summary()
@@ -196,8 +231,15 @@ def main():
         completion[k] < 1 for k in ("min_steps","stable_steps","fixed_steps")
     ) or not 0 < completion["return_joint_tol"] < completion["departure_joint_tol"]:
         p.error("Invalid recovery completion settings")
-    if routing["output"]["live_view"] or routing["output"]["record_video"]:
-        p.error("V1 routing uses native simulator GUI only, not Flow overlay/video")
+    seconds = routing.setdefault("ood_pause_seconds", 5.0)
+    if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+        p.error("routing.ood_pause_seconds must be a finite nonnegative number")
+    live_view = routing["output"].get("live_view", False)
+    record_video = routing["output"].get("record_video", False)
+    if type(live_view) is not bool or type(record_video) is not bool:
+        p.error("routing.output.live_view and record_video must be booleans")
+    from arbim.rollout.eval_geometry_flow import configure_recording_gl
+    configure_recording_gl(record_video)
     active_routes = [route_for(arms, routing) for arms in (("left",),("right",),("left","right"))]
     required = {name for route in active_routes if route for name in route.values()
                 if name not in ("hold","base")}
@@ -208,6 +250,9 @@ def main():
     from arbim.geometry_flow.detector import GeometryMonitor
     from arbim.geometry_flow.decision import ManualNLLStop
     from arbim.rollout.monitoring.observation import validate_monitor
+    from arbim.rollout.monitoring.viewer import live_overlay
+    from arbim.rollout.monitoring.recording import EpisodeRecording
+    from .display import EvaluationDisplay
     from arbim.policy.inference_rl100_dp2d import seed_inference
     base = load(cfg["policy"])
     validate_dataset_spec(base.spec, ec["camera_map"])
@@ -216,7 +261,7 @@ def main():
     learned = {name: load(routing["policies"][name], routing["policies"][name]["arm"], base.spec)
                for name in required}
     monitor = GeometryMonitor(cfg["geometry_flow"]["model_dir"], cfg["geometry_flow"]["device"],
-                              cfg["da3"]["device"], capture=False,
+                              cfg["da3"]["device"], capture=live_view or record_video,
                               inference_stride=ic["inference_stride"])
     validate_monitor(monitor, base.spec, ec)
     decision = ManualNLLStop(ic.get("left_nll_threshold"), ic.get("right_nll_threshold"),
@@ -227,25 +272,33 @@ def main():
     (out/"config_resolved.yaml").write_text(yaml.safe_dump(cfg,sort_keys=False))
     results = []
     seed_inference(rc.get("seed"))
-    env = create_duobench_env(ec)
-    try:
-        adapter = DuoBenchAdapter(env, base.spec, ec["camera_map"],
-            binarize_state_gripper=ec.get("binarize_state_gripper", True),
-            gripper_threshold=ec.get("gripper_threshold", .9))
-        for ep in range(rc["num_episodes"]):
-            seed = None if rc.get("seed") is None else rc["seed"] + ep
-            item = evaluate_episode(adapter,base,learned,monitor,decision,cfg,seed)
-            results.append({"episode":ep,"seed":seed,**item})
-            print(f"[EPISODE] {ep} {item['reason']} success={item['success']}",flush=True)
-    finally:
-        env.close()
-        attempts = [r for item in results for r in item["recoveries"]]
-        (out/"summary.json").write_text(json.dumps({"episodes":results,
-            "completed_episodes":len(results),
-            "task_successes":sum(x["success"] for x in results),
-            "recovery_attempts":len(attempts),
-            "gate_completions":sum(x["completion"]=="gate_complete" for x in attempts),
-            "oracle_grasp_held":sum(x.get("oracle_grasp_held",False) for x in attempts)},indent=2))
+    with live_overlay(live_view, ec) as overlay:
+        env = create_duobench_env(ec)
+        try:
+            adapter = DuoBenchAdapter(env, base.spec, ec["camera_map"],
+                binarize_state_gripper=ec.get("binarize_state_gripper", True),
+                gripper_threshold=ec.get("gripper_threshold", .9))
+            for ep in range(rc["num_episodes"]):
+                seed = None if rc.get("seed") is None else rc["seed"] + ep
+                recording_context = (EpisodeRecording(out / f"episode_{ep:06d}", ec["frequency"],
+                                          monitor.meta["roi"], decision.limits,
+                                          record_video=record_video, live_view=live_view)
+                                     if live_view or record_video else nullcontext(None))
+                with recording_context as recording:
+                    display = EvaluationDisplay(recording, overlay, ep) if recording is not None else None
+                    item = evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed,
+                                            display=display)
+                results.append({"episode":ep,"seed":seed,**item})
+                print(f"[EPISODE] {ep} {item['reason']} success={item['success']}",flush=True)
+        finally:
+            env.close()
+            attempts = [r for item in results for r in item["recoveries"]]
+            (out/"summary.json").write_text(json.dumps({"episodes":results,
+                "completed_episodes":len(results),
+                "task_successes":sum(x["success"] for x in results),
+                "recovery_attempts":len(attempts),
+                "gate_completions":sum(x["completion"]=="gate_complete" for x in attempts),
+                "oracle_grasp_held":sum(x.get("oracle_grasp_held",False) for x in attempts)},indent=2))
     print(f"[OUTPUT] {out}",flush=True)
 
 

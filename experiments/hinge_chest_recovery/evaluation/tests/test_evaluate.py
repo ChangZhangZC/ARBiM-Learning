@@ -58,7 +58,14 @@ def test_takeover_hold_resume(monkeypatch):
                          "return_joint_tol":.01,"stable_steps":2,"closed_gripper_max":.1},
            "resume_base_policy":True,"oracle_metrics":False}}
     env,base,left,monitor = Env(),Runner(None),Runner("left"),Monitor()
+    pauses = []
+    def pause(seconds):
+        assert len(env.commands) == 2
+        assert left.resets == 0
+        pauses.append(seconds)
+    monkeypatch.setattr("experiments.hinge_chest_recovery.evaluation.evaluate.time.sleep", pause)
     result = evaluate_episode(env,base,{"l":left},monitor,Decision(),cfg,42)
+    assert pauses == [5.0]
     assert result["success"] and result["steps"]==6
     assert env.resets==1 and monitor.resets==2 and left.resets==1
     assert result["recoveries"][0]["start_step"]==2
