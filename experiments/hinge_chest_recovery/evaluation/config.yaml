@@ -86,7 +86,7 @@ routing:
   ood_pause_seconds: 5.0 # wall-clock pause; no simulation steps or extra actions
   execute_steps: 4 # maximum per recovery chunk; shortest active policy wins
   max_recovery_steps: 500 # per attempt
-  max_attempts: 2 # per environment episode
+  max_attempts: 1 # single-takeover diagnostic
   # Anchor gate uses only normal proprioception; not proof of grasp.
   completion:
     mode: anchor # anchor or fixed_steps
@@ -96,7 +96,7 @@ routing:
     stable_steps: 5
     closed_gripper_max: 0.1
     fixed_steps: 150
-  resume_base_policy: true
+  resume_base_policy: false # single-takeover diagnostic; true is rejected
   # Optional evaluation-only simulator labels, never policy inputs or routing gates.
   oracle_metrics: true
   target_body: HingeChest_black_box_body

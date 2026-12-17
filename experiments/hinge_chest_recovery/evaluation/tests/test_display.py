@@ -4,7 +4,7 @@ from experiments.hinge_chest_recovery.evaluation.display import EvaluationDispla
 
 def test_sample_uses_absolute_step_without_mutating_detector():
     calls = []
-    recording = SimpleNamespace(on_sample=lambda *args: calls.append(args))
+    recording = SimpleNamespace(on_sample=lambda *args, **kwargs: calls.append(args))
     display = EvaluationDisplay(recording, None, 0)
     sample = {"step": 0, "score": {"ready": False}}
     display.sample(250, sample["score"], sample, 1, 2.5)
