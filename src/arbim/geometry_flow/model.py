@@ -1,4 +1,5 @@
 """Conditional RealNVP-style density using unmodified nflows components."""
+import math
 import torch
 from torch import nn
 
@@ -23,16 +24,51 @@ def build_flow(input_dim, condition_dim, cfg):
         transforms.append(RandomPermutation(features=input_dim))
     return Flow(CompositeTransform(transforms),StandardNormal([input_dim]))
 
+def cross_arm_weight(cfg, state_dim):
+    """Squared scale of the opposite arm in standardized joint context."""
+    weight = cfg.get("cross_arm_weight", 1.0)
+    if (type(weight) not in (int, float) or not math.isfinite(weight)
+            or not 0 <= weight <= 1):
+        raise ValueError("flow.cross_arm_weight must be a finite number in [0, 1]")
+    if weight != 1 and state_dim != 16:
+        raise ValueError("Weighted context requires the DuoBench 16D joint layout")
+    return float(weight)
+
+
+def validate_context_layout(cfg, meta):
+    """Check named state ordering before using a non-default weight."""
+    if cross_arm_weight(cfg, meta["state_dim"]) == 1:
+        return
+    from arbim.envs.duobench import RCS_NAMES
+    if tuple(meta["expert"].get("state_names") or ()) != RCS_NAMES:
+        raise ValueError("Weighted context requires named RCS left joints/gripper then right joints/gripper")
+
+
+def arm_context(joint, side, weight):
+    """Weight the other arm AFTER standardization, before flattening time."""
+    if weight == 1:
+        return joint.flatten(1)
+    scale = math.sqrt(weight)
+    left, right = joint[..., :8], joint[..., 8:]
+    if side == "left":
+        right = right * scale
+    elif side == "right":
+        left = left * scale
+    else:
+        raise ValueError(f"Unknown arm: {side}")
+    return torch.cat((left, right), dim=-1).flatten(1)
+
+
 class BimanualFlow(nn.Module):
     def __init__(self, t, feature_dim, state_dim, cfg):
         super().__init__()
         self.t,self.feature_dim,self.state_dim=t,feature_dim,state_dim
+        self.cross_arm_weight = cross_arm_weight(cfg, state_dim)
         self.flows=nn.ModuleDict({s:build_flow(t*feature_dim,t*state_dim,cfg)
                                   for s in ("left","right")})
     def scores(self,left,right,joint, *, active_sides=None):
         if joint.ndim != 3 or joint.shape[1:] != (self.t,self.state_dim):
             raise ValueError("Unexpected joint window shape")
-        context=joint.flatten(1)
         result={}
         if active_sides is None:
             active_sides = ("left", "right")
@@ -45,6 +81,7 @@ class BimanualFlow(nn.Module):
                 continue
             if x.shape != (len(joint),self.t,self.feature_dim):
                 raise ValueError("Unexpected geometry window shape")
+            context = arm_context(joint, side, self.cross_arm_weight)
             result[side]=-self.flows[side].log_prob(x.flatten(1),context=context)
         return result
 
@@ -60,6 +97,7 @@ class CurrentGeometryFlow(nn.Module):
     def __init__(self, t, feature_dim, state_dim, cfg):
         super().__init__()
         self.t, self.feature_dim, self.state_dim = t, feature_dim, state_dim
+        self.cross_arm_weight = cross_arm_weight(cfg, state_dim)
         self.flows = nn.ModuleDict({
             side: build_flow(feature_dim, t * state_dim, cfg)
             for side in ("left", "right")
@@ -73,12 +111,12 @@ class CurrentGeometryFlow(nn.Module):
                 or any(side not in self.flows for side in active_sides)):
             raise ValueError("Invalid active Flow sides")
         result = {}
-        context = joint.flatten(1)
         for side, x in (("left", left), ("right", right)):
             if side not in active_sides:
                 continue
             if x.shape != (len(joint), self.t, self.feature_dim):
                 raise ValueError("Unexpected geometry window shape")
+            context = arm_context(joint, side, self.cross_arm_weight)
             result[side] = -self.flows[side].log_prob(x[:, -1, :], context=context)
         return result
 

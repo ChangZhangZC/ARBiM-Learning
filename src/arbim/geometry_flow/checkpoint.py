@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 import numpy as np
 import torch
-from .model import make_flow
+from .model import make_flow, validate_context_layout
 
 SIDES = ("left", "right")
 
@@ -31,6 +31,7 @@ def load_flow(model_dir, device):
         temporal.setdefault("use_geometry_history", True)
     contract["temporal"] = temporal
     meta = contract["feature_meta"]
+    validate_context_layout(contract["flow"], meta)
     with np.load(path / "preprocess.npz", allow_pickle=False) as f:
         params = dict(f)
     model = make_flow(temporal, meta["feature_dim"], meta["state_dim"], contract["flow"]).to(device).eval()

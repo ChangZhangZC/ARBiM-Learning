@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader
 import yaml
 from arbim.data.prepare_geometry import prepare_geometry
 from arbim.geometry_flow.dataset import GeometryDataset
-from arbim.geometry_flow.model import make_flow, use_geometry_history
+from arbim.geometry_flow.model import make_flow, use_geometry_history, validate_context_layout, cross_arm_weight
 from arbim.geometry_flow.checkpoint import SIDES
 
 def load_config(path):
@@ -54,6 +54,9 @@ def run_epoch(model,loader,device,optimizers=None, *, active_sides=None):
 def train(cfg):
     d,tc,tr=cfg["data"],cfg["temporal"],cfg["training"]
     use_geometry_history(tc)
+    # Reject malformed weights before expensive visual preprocessing.
+    weight = cross_arm_weight(cfg["flow"], 16)
+    print(f"[CONFIG] cross_arm_weight={weight}", flush=True)
     save_checkpoint=tr.get("save_checkpoint","best")
     if save_checkpoint not in ("best","last"):
         raise ValueError("training.save_checkpoint must be best or last")
@@ -67,6 +70,7 @@ def train(cfg):
         raise FileExistsError(out)
     print(f"[CONFIG] temporal={tc} epochs={epochs} checkpoint={save_checkpoint}", flush=True)
     episodes,meta,params=prepare_geometry(cfg)
+    validate_context_layout(cfg["flow"], meta)
     has_val=bool(meta["val_ids"])
     trainset=GeometryDataset(episodes,meta,params,tc,"train")
     valset=GeometryDataset(episodes,meta,params,tc,"val") if has_val else None

@@ -29,6 +29,9 @@ temporal:
   window_stride: 1
   rollout_frequency: 30
 flow:
+  # Opposite-arm squared context scale: 1=baseline, 0=local-only.
+  # Requires named RCS 16D state when <1. Retrain both flows for each value.
+  cross_arm_weight: 1.0
   layers: 6
   hidden_dim: 256
   residual_blocks: 2

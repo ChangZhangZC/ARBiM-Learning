@@ -139,3 +139,33 @@ flags. Confirm no new intermediates, six files only, last red stop frame and
 matching environment step. Compare NLL and timings to original experiments
 with same model, data and cadence. GPU/GUI/simulator validation is user-side;
 these commands are not evidence of tests already run.
+
+## Cross-arm context weighting (ablation)
+
+The two conditional flows already use separate wrist geometry. Previously both
+conditioned on the full standardized joint history. Set
+`flow.cross_arm_weight` in a copy of the existing training YAML to 1.0
+(baseline), 0.5, 0.2 or 0.0 (local-only). The opposite arm's eight standardized
+state channels (seven joints and gripper) are multiplied by sqrt(weight) at
+every window timestep. Local channels, visual features, flow dimensions, loss,
+and checkpoint format remain unchanged. Both temporal modes share the same
+transform. Non-default values require exact named RCS 16D state ordering.
+
+Train a fresh model per weight with the same episode split, seed, temporal
+settings, ROI, epochs and separate output directories. The weight is saved
+in contract.json under flow and restored for all existing inference/evaluation
+entry points. Old contracts without the key use 1.0. Do not edit the weight in
+a trained checkpoint contract: this would change its input distribution.
+
+Run the existing expert NLL plotting command on identical held-out successful
+episodes for each model; independently recalibrate left/right thresholds with
+the same protocol (e.g. a matched held-out normal false-alarm target). Run the
+same seeded shadow rollouts with stopping disabled before comparing actual
+stop behavior. Compare per-arm NLL, cross-arm false positives on manually
+identified single-arm failures, and recall on true coupled failures. NLL
+values from differently trained models need not share a scale.
+
+Nonzero context scaling is a soft input attenuation, not a guaranteed
+sensitivity constraint: the flow can learn to compensate via its weights.
+Zero is an exact opposite-arm joint-context ablation, not proof of independence
+from opposite-arm effects visible in the local wrist image.
