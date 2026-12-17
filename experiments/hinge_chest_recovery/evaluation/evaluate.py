@@ -1,4 +1,4 @@
-"""Closed-loop base/recovery/base evaluation; no privileged control."""
+"""Native monitored Base rollout followed by one learned recovery, without scene reset."""
 import argparse
 from datetime import datetime
 import json
@@ -13,187 +13,223 @@ from .policies import load
 from .metrics import snapshot
 
 
-def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, display=None):
+class TakeoverAdapter:
+    """Capture the native rollout boundary without changing actions or observations."""
+
+    def __init__(self, adapter, state_key):
+        self.adapter = adapter
+        self.state_key = state_key
+        self.step_count = 0
+        self.last_action = None
+        self.observation = None
+        self.info = None
+        self.trace = []
+
+    def __getattr__(self, name):
+        return getattr(self.adapter, name)
+
+    def reset(self, **kwargs):
+        obs, info = self.adapter.reset(**kwargs)
+        self.step_count = 0
+        self.last_action = None
+        self.observation, self.info = obs, info
+        self.trace.clear()
+        self.trace.append({"step": 0, "phase": "base", "state": np.asarray(obs[self.state_key]).tolist()})
+        return obs, info
+
+    def step(self, action, *, phase="base"):
+        # Forward the original action unchanged: the native adapter owns clipping.
+        sent = np.asarray(action, np.float32).copy()
+        obs, reward, terminated, truncated, info = self.adapter.step(action)
+        self.last_action = sent
+        self.observation, self.info = obs, info
+        self.step_count += 1
+        effective = sent.copy()
+        effective[[7, 15]] = np.clip(effective[[7, 15]], 0., 1.)
+        self.trace.append({"step": self.step_count, "phase": phase,
+                           "action": sent.tolist(), "effective_action": effective.tolist(),
+                           "state": np.asarray(obs[self.state_key]).tolist(),
+                           "success": bool(info.get("success", False))})
+        return obs, reward, terminated, truncated, info
+
+
+def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, display=None, trace=None):
+    from arbim.geometry_flow.decision import OODEvent
+    from arbim.rollout.monitored import run_single_episode_monitored
+    from arbim.rollout.monitoring.observation import monitor_observation
+
     rc, ic, routing = cfg["rollout"], cfg["inference"], cfg["routing"]
-    obs, info = adapter.reset(seed=seed)
-    base.reset(obs)
+    if routing.get("resume_base_policy", False):
+        raise ValueError("Single-takeover diagnostic requires routing.resume_base_policy: false")
+    state_key = base.spec["state_key"]
+    boundary = TakeoverAdapter(adapter, state_key)
     monitor.reset()
     decision.reset()
-    step = 0
-    monitor_start = 0
-    last = None
-    events, attempts = [], []
-    active = None
-    result = "max_env_steps"
-    total_reward = 0.
-    state_key = base.spec["state_key"]
-    success_step = 0 if info.get("success", False) else None
-    if display is not None:
-        display.frame(adapter.last_raw_observation, step, info.get("stage"))
-        display.status("WARMUP", step)
+    pending = None
+    events = []
+    attempts = []
+    chunks_log = []
+    if trace is not None:
+        trace.update(steps=boundary.trace, recovery_chunks=chunks_log)
+    stop = ic.get("stop_on_ood", True)
 
-    def summary():
-        return {"success": bool(info.get("success", False)), "reason": result,
-                "steps": step, "return": total_reward, "events": events,
-                "recoveries": attempts, "final_stage": info.get("stage")}
-
-    def score():
-        from arbim.rollout.monitoring.observation import monitor_observation
-        local = step - monitor_start
-        if not monitor.needs_observation(local):
-            return ()
+    def on_frame(obs, step, chunk):
+        nonlocal pending
+        info = boundary.info
+        if display is not None:
+            display.frame(boundary.last_raw_observation, step, info.get("stage"))
+            if step == 0:
+                display.status("WARMUP", step)
+        if not monitor.needs_observation(step):
+            return None
         started = time.perf_counter()
-        value = monitor.observe(monitor_observation(adapter.last_raw_observation,
-                        base.spec, cfg["env"]["camera_map"]), local)
+        score = monitor.observe(monitor_observation(boundary.last_raw_observation,
+                                base.spec, cfg["env"]["camera_map"]), step)
         ms = (time.perf_counter() - started) * 1000
-        if display is not None:
-            sample = monitor.last_sample
-            if sample is not None and sample["step"] != local:
-                sample = None
-            if value is not None or sample is not None:
-                display.sample(step, value if value is not None else sample["score"],
-                               sample, info.get("stage"), ms)
-        if value is None:
-            return ()
-        arms = tuple(decision.update(value)["ood_arms"])
-        if display is not None:
-            if arms:
-                display.status("OOD STOP" if ic.get("stop_on_ood", True) else "OOD SHADOW",
-                               step, arms)
-            elif value["ready"]:
-                display.status("RUNNING", step)
-        print(f"[DETECT] step={step} L={value['left_nll']:.3f} R={value['right_nll']:.3f} arms={arms}", flush=True)
+        sample = monitor.last_sample if display is not None else None
+        if sample is not None and sample["step"] != step:
+            sample = None
+        if score is None:
+            if sample is not None:
+                display.sample(step, sample["score"], sample, info.get("stage"), ms, chunk=chunk)
+            return None
+        arms = tuple(decision.update(score)["ood_arms"])
         if arms:
             events.append({"step": step, "arms": list(arms),
-                           "left_nll": float(value["left_nll"]), "right_nll": float(value["right_nll"])})
-        return arms if ic.get("stop_on_ood", True) else ()
-
-    def activate(arms):
-        nonlocal active, result
-        # Pause wall-clock only: no adapter.step, new observations, or predictions.
-        # Publish the stopped frame before waiting; hold the exact takeover state.
-        seconds = routing.get("ood_pause_seconds", 5.0)
+                           "left_nll": float(score["left_nll"]),
+                           "right_nll": float(score["right_nll"])})
+            if stop and pending is None:
+                pending = OODEvent(step, arms, score["left_nll"], score["right_nll"])
         if display is not None:
-            display.status("OOD STOP", step, arms)
-        print(f"[OOD PAUSE] step={step} arms={arms} seconds={seconds:g}", flush=True)
-        if seconds > 0:
-            time.sleep(seconds)
-        route = route_for(arms, routing)
-        if route is None or last is None:
-            result = "ood_unrouted"
-            return False
-        if len(attempts) >= routing["max_attempts"]:
-            result = "recovery_attempt_limit"
-            return False
-        selected = {side: source for side, source in route.items()
-                    if source not in ("hold", "base")}
-        anchors = {side: np.asarray(obs[state_key])[SLICES[side]][:7].copy()
-                   for side in selected}
-        for source in selected.values():
-            learned[source].reset(obs)
-        base.reset(obs)
-        attempt = {"start_step": step, "arms": list(arms), "route": route,
-                   "anchor": {k: v.tolist() for k, v in anchors.items()},
-                   "completion": None, "end_step": None}
-        if routing["oracle_metrics"]:
-            attempt["oracle_start"] = snapshot(adapter.env, routing)
-        attempts.append(attempt)
-        active = {"route": route, "hold": last.copy(),
-                  "gate": Completion(anchors, routing["completion"]),
-                  "attempt": attempt, "sources": set(selected.values())}
-        print(f"[ROUTE] step={step} {route}", flush=True)
-        return True
-
-    def close_attempt(reason):
-        nonlocal active
-        attempt = active["attempt"]
-        attempt.update(completion=reason, end_step=step,
-                       recovery_steps=active["gate"].steps)
-        attempt["anchor_error"] = {s: float(np.max(np.abs(
-            np.asarray(obs[state_key])[SLICES[s]][:7]-a)))
-            for s, a in active["gate"].anchors.items()}
-        if routing["oracle_metrics"]:
-            attempt["oracle_end"] = snapshot(adapter.env, routing)
-            attempt["oracle_grasp_held"] = all(attempt["oracle_end"][s+"_grasped"]
-                                               for s in active["gate"].anchors)
-        print(f"[RECOVERY END] {attempt}", flush=True)
-        active = None
-
-    arms = score()
-    if arms and not activate(arms):
-        return {"success": False, "reason": result, "steps": step, "events": events, "recoveries": attempts}
-    while step < rc["max_env_steps"]:
-        if active is None:
-            if success_step is not None and step - success_step >= rc.get("post_success_steps", 0):
-                result = "success"
-                break
-            commands = base.chunk()[:rc["execute_steps"]]
-        else:
-            route = active["route"]
-            sources = active["sources"]
-            chunks = {s: learned[s].chunk() for s in sources}
-            if "base" in route.values():
-                chunks["base"] = base.chunk()
-            commands = compose(route, active["hold"], chunks, routing["execute_steps"])
-        for command in commands:
-            if step >= rc["max_env_steps"]:
-                break
-            last = np.asarray(command, np.float32).copy()
-            if last.shape != (16,) or not np.isfinite(last).all():
-                raise ValueError("Invalid combined action")
-            last[[7,15]] = np.clip(last[[7,15]], 0, 1)
-            obs, reward, terminated, truncated, info = adapter.step(last)
-            step += 1
-            total_reward += float(reward)
-            if display is not None:
-                display.frame(adapter.last_raw_observation, step, info.get("stage"))
-                if active is not None:
-                    display.status("RECOVERY", step, active["attempt"]["arms"])
-            base.observe(obs)
-            if info.get("success") and success_step is None:
-                success_step = step
-            if active is not None:
-                for source in active["sources"]:
-                    learned[source].observe(obs)
-                done = active["gate"].update(obs[state_key])
-                if truncated or terminated:
-                    close_attempt("native_terminal")
-                    result = "success" if info.get("success") else "native_terminal"
-                    return summary()
-                if done:
-                    close_attempt("gate_complete")
-                    if not routing["resume_base_policy"]:
-                        result = "recovery_only"
-                        return summary()
-                    # Never reuse stale actions or histories. Fresh Flow warmup at local 0.
-                    base.reset(obs)
-                    monitor.reset()
-                    decision.reset()
-                    monitor_start = step
-                    if display is not None:
-                        display.restart(step)
-                    arms = score()
-                    if arms and not activate(arms):
-                        return summary()
-                    break
-                if active["gate"].steps >= routing["max_recovery_steps"]:
-                    close_attempt("timeout")
-                    result = "recovery_timeout"
-                    return summary()
+            if pending is not None:
+                display.status("OOD PENDING", step, pending.arms)
+            elif arms:
+                display.status("OOD SHADOW", step, arms)
             else:
-                if truncated or (terminated and not info.get("success")):
-                    result = "native_terminal"
-                    return summary()
-                if success_step is not None and step-success_step >= rc.get("post_success_steps",0):
-                    result = "success"
-                    return summary()
-                arms = score()
-                if arms:
-                    if not activate(arms):
-                        return summary()
-                    break # discard remaining base chunk immediately
-    if active is not None:
-        close_attempt("episode_budget")
+                display.status("RUNNING", step)
+            display.sample(step, score, sample, info.get("stage"), ms, chunk=chunk)
+        print(f"[DETECT] step={step} L={score['left_nll']:.3f} R={score['right_nll']:.3f} arms={arms} {ms:.1f}ms", flush=True)
+        return pending if pending is not None and pending.env_step == step else None
+
+    def on_stop(event, step):
+        if display is not None:
+            display.status("OOD STOP", step, event.arms)
+        print(f"[STOP] OOD step={event.env_step} stop_step={step} arms={event.arms}", flush=True)
+
+    native = run_single_episode_monitored(
+        boundary, base.policy, base.spec,
+        execute_steps=rc["execute_steps"], max_env_steps=rc["max_env_steps"],
+        post_success_steps=rc.get("post_success_steps", 0), seed=seed,
+        deterministic=base.deterministic, on_frame_with_chunk=on_frame, on_stop=on_stop)
+    step = boundary.step_count
+    if step != native["episode_steps"]:
+        raise RuntimeError("Native rollout boundary step mismatch")
+    total_reward = float(native["episode_return"])
+    success = bool(native["success"])
+    native_success = bool(native["native_success"])
+    result = native["stop_reason"]
+
+    def summary():
+        stage = boundary.info.get("stage")
+        if isinstance(stage, np.generic):
+            stage = stage.item()
+        return {"success": success, "native_success": native_success,
+                "reason": result, "steps": step, "return": total_reward,
+                "events": events, "recoveries": attempts,
+                "final_stage": stage, "base": native}
+
+    # A pending event at a successful/terminal frame is not a native OOD stop.
+    if not native["ood_stopped"] or not routing["enabled"]:
+        return summary()
+    if pending is None:
+        raise RuntimeError("Native OOD stop is missing its captured event")
+    route = route_for(pending.arms, routing)
+    seconds = routing.get("ood_pause_seconds", 5.0)
+    print(f"[OOD PAUSE] step={step} arms={pending.arms} seconds={seconds:g}", flush=True)
+    if seconds > 0:
+        time.sleep(seconds)
+    if route is None or boundary.last_action is None:
+        result = "ood_unrouted"
+        return summary()
+
+    # Native simulator advances only through step(). No reset or synthetic
+    # action is issued here; the last returned observation is the stop frame.
+    obs = boundary.observation
+    hold = boundary.last_action.copy()
+    hold[[7, 15]] = np.clip(hold[[7, 15]], 0., 1.)
+    selected = {side: name for side, name in route.items() if name not in ("hold", "base")}
+    anchors = {side: np.asarray(obs[state_key])[SLICES[side]][:7].copy() for side in selected}
+    sources = tuple(dict.fromkeys(selected.values()))
+    for name in sources:
+        learned[name].reset(obs)
+    if "base" in route.values():
+        base.reset(obs)
+    gate = Completion(anchors, routing["completion"])
+    attempt = {"ood_step": pending.env_step, "start_step": step, "arms": list(pending.arms),
+               "route": route, "anchor": {k: v.tolist() for k, v in anchors.items()},
+               "stop_state": np.asarray(obs[state_key]).tolist(), "last_base_action": hold.tolist(),
+               "completion": None, "end_step": None}
+    if routing["oracle_metrics"]:
+        attempt["oracle_start"] = snapshot(boundary.env, routing)
+    attempts.append(attempt)
+    print(f"[ROUTE] step={step} {route}", flush=True)
+    if display is not None:
+        display.status("RECOVERY", step, pending.arms)
+
+    completion = "episode_budget"
+    # Keep the existing total-episode limit; additionally honor recovery budget.
+    while step < rc["max_env_steps"] and gate.steps < routing["max_recovery_steps"]:
+        chunks = {name: learned[name].chunk() for name in sources}
+        if "base" in route.values():
+            chunks["base"] = base.chunk()
+        commands = compose(route, hold, chunks, routing["execute_steps"])
+        chunks_log.append({"step": step, "state": np.asarray(obs[state_key]).tolist(),
+                           "predicted_chunks": {k: np.asarray(v).tolist() for k, v in chunks.items()},
+                           "composed_chunk": commands.tolist()})
+        if gate.steps == 0:
+            delta = {side: (commands[0, SLICES[side]][:7] -
+                            np.asarray(obs[state_key])[SLICES[side]][:7]).tolist() for side in selected}
+            attempt["first_joint_delta"] = delta
+            print(f"[FIRST RECOVERY] step={step} joint_delta={delta}", flush=True)
+        for command in commands:
+            if step >= rc["max_env_steps"] or gate.steps >= routing["max_recovery_steps"]:
+                break
+            obs, reward, terminated, truncated, info = boundary.step(command, phase="recovery")
+            step = boundary.step_count
+            total_reward += float(reward)
+            native_success = native_success or bool(info.get("success", False))
+            success = native_success
+            if display is not None:
+                display.frame(boundary.last_raw_observation, step, info.get("stage"))
+                display.status("RECOVERY", step, pending.arms)
+            for name in sources:
+                learned[name].observe(obs)
+            if "base" in route.values():
+                base.observe(obs)
+            done = gate.update(obs[state_key])
+            if routing["oracle_metrics"]:
+                boundary.trace[-1]["oracle"] = snapshot(boundary.env, routing)
+            if truncated or terminated:
+                completion = "native_terminal"
+                break
+            if done:
+                completion = "gate_complete"
+                break
+        if completion in ("native_terminal", "gate_complete"):
+            break
+    if completion == "episode_budget" and gate.steps >= routing["max_recovery_steps"]:
+        completion = "timeout"
+    attempt.update(completion=completion, end_step=step, recovery_steps=gate.steps,
+                   anchor_error={s: float(np.max(np.abs(np.asarray(obs[state_key])[SLICES[s]][:7]-a)))
+                                 for s, a in anchors.items()})
+    if routing["oracle_metrics"]:
+        attempt["oracle_end"] = snapshot(boundary.env, routing)
+        attempt["oracle_grasp_held"] = all(attempt["oracle_end"][s+"_grasped"] for s in anchors)
+    result = {"gate_complete": "recovery_only", "timeout": "recovery_timeout",
+              "episode_budget": "episode_budget", "native_terminal": "native_terminal"}[completion]
+    if native_success and completion == "native_terminal":
+        result = "success"
+    print(f"[RECOVERY END] {attempt}", flush=True)
     return summary()
 
 
@@ -226,6 +262,8 @@ def main():
         p.error("Positive episode/recovery budgets required")
     if routing["enabled"] and (ic["left_nll_threshold"] is None or not ic["stop_on_ood"]):
         p.error("Set validated left NLL threshold and stop_on_ood")
+    if type(routing.get("resume_base_policy", False)) is not bool or routing.get("resume_base_policy", False):
+        p.error("Single-takeover diagnostic requires routing.resume_base_policy: false")
     completion = routing["completion"]
     if completion["mode"] not in ("anchor", "fixed_steps") or any(
         completion[k] < 1 for k in ("min_steps","stable_steps","fixed_steps")
@@ -254,18 +292,21 @@ def main():
     from arbim.rollout.monitoring.recording import EpisodeRecording
     from .display import EvaluationDisplay
     from arbim.policy.inference_rl100_dp2d import seed_inference
-    base = load(cfg["policy"])
-    validate_dataset_spec(base.spec, ec["camera_map"])
-    if not 1 <= rc["execute_steps"] <= base.policy.n_action_steps:
-        p.error("Invalid base execute_steps")
-    learned = {name: load(routing["policies"][name], routing["policies"][name]["arm"], base.spec)
-               for name in required}
+    # Match mature Geometry Flow initialization order, then load recovery models.
+    decision = ManualNLLStop(ic.get("left_nll_threshold"), ic.get("right_nll_threshold"),
+                             ic.get("nll_consecutive",1))
     monitor = GeometryMonitor(cfg["geometry_flow"]["model_dir"], cfg["geometry_flow"]["device"],
                               cfg["da3"]["device"], capture=live_view or record_video,
                               inference_stride=ic["inference_stride"])
+    base = load(cfg["policy"])
+    validate_dataset_spec(base.spec, ec["camera_map"])
     validate_monitor(monitor, base.spec, ec)
-    decision = ManualNLLStop(ic.get("left_nll_threshold"), ic.get("right_nll_threshold"),
-                             ic.get("nll_consecutive",1))
+    if not 1 <= rc["execute_steps"] <= base.policy.n_action_steps:
+        p.error("Invalid base execute_steps")
+    learned = {name: load(routing["policies"][name], routing["policies"][name]["arm"], base.spec)
+               for name in sorted(required)}
+    print(f"[FLOW] checkpoint={monitor.checkpoint_mode} temporal={monitor.contract['temporal']} inference_stride={monitor.history.inference_stride}", flush=True)
+    print(f"[OOD] limits={decision.limits} consecutive={decision.consecutive} stop_on_ood={ic.get('stop_on_ood', True)}", flush=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     out = Path(args.output or Path(routing["output"]["directory"])/routing["output"]["run_name"].replace("{timestep}",timestamp))
     out.mkdir(parents=True, exist_ok=False)
@@ -284,10 +325,16 @@ def main():
                                           monitor.meta["roi"], decision.limits,
                                           record_video=record_video, live_view=live_view)
                                      if live_view or record_video else nullcontext(None))
-                with recording_context as recording:
-                    display = EvaluationDisplay(recording, overlay, ep) if recording is not None else None
-                    item = evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed,
-                                            display=display)
+                trace = {}
+                trace_dir = out / f"episode_{ep:06d}"
+                try:
+                    with recording_context as recording:
+                        display = EvaluationDisplay(recording, overlay, ep) if recording is not None else None
+                        item = evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed,
+                                                display=display, trace=trace)
+                finally:
+                    trace_dir.mkdir(exist_ok=True)
+                    (trace_dir / "trace.json").write_text(json.dumps(trace, indent=2))
                 results.append({"episode":ep,"seed":seed,**item})
                 print(f"[EPISODE] {ep} {item['reason']} success={item['success']}",flush=True)
         finally:

@@ -104,32 +104,34 @@ and routing.policies.recovery_left.checkpoint_path, or pass:
     python -m pytest experiments/hinge_chest_recovery/evaluation/tests -q
     python -m experiments.hinge_chest_recovery.evaluation.evaluate --episodes 1 --left-checkpoint /path/to/best.ckpt
 
-Normal: native base 16D policy. On left OOD: cancel old chunk and switch
-to recovery_left 8D + right hold (last command, not zero). Both OOD uses
-the same route by default. Right-only OOD aborts. Each route declares
-left/right source: hold, base, or matching named 8D recovery checkpoint.
-Right routing disabled by default; right training is not provided. A future
-right checkpoint must declare named right actions and a supported state
-contract. Input dimensions/cameras/normalizer come from the checkpoint.
+Normal: the unchanged mature monitored rollout runs the native base 16D
+policy. On OOD it stops at the native chunk boundary; detection and stop steps
+are recorded separately. After a five-second wall-clock pause (no simulation
+steps), left OOD routes to recovery_left 8D + right hold (last command, not
+zero). Both OOD uses the same route by default; right-only OOD aborts.
+Each route declares left/right source: hold, base, or matching named 8D
+recovery checkpoint. Right routing is disabled by default; right training is
+not provided. Input dimensions/cameras/normalizer come from the checkpoint.
 No privileged object pose as model input or switching criterion.
 
-The default completion gate requires departure from the anchor, return
-within tolerance, closed-gripper observation, and consecutive stable
-steps. This is only a proxy, not proof of grasp. Alternative: fixed_steps.
-The model keeps predicting chunks until the gate or timeout; resume
-the base policy by default, with fresh observation history, Flow reset
-and warm-up, no stale actions. Disable resume_base_policy for recovery-only
-evaluation. max_env_steps includes recovery; max_recovery_steps is per attempt.
-The optional read-only oracle_metrics records grasp contact, object position
-and door angle at start/end; these labels do not drive control. Summary
-distinguishes gate completion, oracle grasp held and native task success.
-Evaluation saves JSON/config only; no Flow overlay/video.
+The completion gate requires departure from the anchor, return within
+tolerance, closed-gripper observation, and consecutive stable steps.
+This is a proxy, not proof of grasp. Alternative: fixed_steps.
+This diagnostic evaluates one takeover and then ends; set
+resume_base_policy: false (true is rejected). max_env_steps includes
+recovery; max_recovery_steps is per attempt. The optional read-only
+oracle_metrics records grasp contact, object position and door angle;
+these labels do not drive control. Summary distinguishes native Base
+result, gate completion, oracle grasp held and native task success.
+Evaluation reuses the mature Flow overlay and video recorder when enabled
+and writes a per-episode trace.json even on an interrupted Python rollout.
+See evaluation/README.md for the A/B shadow configuration and trace details.
 
 ## Test status
 
 Mock tests cover immediate stop, T+1/T recording, state projections,
 dataset validation, 8D command routing, departure/return gate, and
-takeover/hold/resume. They must be executed in the local ARBiM checkout.
+native-boundary takeover/hold and shadow success accounting. They must be executed in the local ARBiM checkout.
 No simulator/training run was performed in the remote editing environment.
 Check RCS API/calibration, LeRobot video export, GPU training and learned
 rollout sequentially before claiming success. No merge to dev.

@@ -27,12 +27,12 @@ class EvaluationDisplay:
     def frame(self, raw, step, stage):
         self.recording.on_frame(raw, step, stage)
 
-    def sample(self, step, score, sample, stage, ms):
+    def sample(self, step, score, sample, stage, ms, *, chunk=None):
         # Detector steps restart at zero after recovery; recordings use the
         # absolute environment step. Do not mutate the detector's sample.
         if sample is not None:
             sample = {**sample, "step": step}
-        self.recording.on_sample(step, score, sample, stage, ms)
+        self.recording.on_sample(step, score, sample, stage, ms, chunk=chunk)
         self.publish(step)
 
     def status(self, status, step, arms=()):
