@@ -111,10 +111,10 @@ class TestP0(unittest.TestCase):
         modules.start()
         self.addCleanup(modules.stop)
 
-    def collect(self):
+    def collect(self, trigger="ood"):
         obs, _ = self.sim.reset()
         arm = P0Motion(self.sim, self.sim, self.rec, obs, obs[STATE], None)
-        result = arm.collect({"right_hold_action": HOLD, "object_pose_start": self.sim.object_pose()})
+        result = arm.collect({"trigger": trigger, "right_hold_action": HOLD, "object_pose_start": self.sim.object_pose()})
         return arm, result
 
     def test_staging_starts_after_handover(self):
@@ -147,6 +147,7 @@ class TestP0(unittest.TestCase):
 
     def test_lift_only_config(self):
         del self.rec["return_to_p0"]
+        self.rec["validation"].pop("final_object_radius_m", None)
         arm, result = self.collect()
         self.assertTrue(result["recovery_success"])
         self.assertAlmostEqual(result["object_pose_end"][0][2], .04, places=5)
@@ -248,6 +249,7 @@ class TestP0(unittest.TestCase):
 
     def test_eval_lift_only_config(self):
         del self.rec["return_to_p0"]
+        self.rec["validation"].pop("final_object_radius_m", None)
         self.cfg["routing"]["completion"].update(mode="lift", lift_m=.025)
         item = self.rollout()["recoveries"][0]
         self.assertEqual(item["recovery_steps"], 12)
@@ -343,3 +345,20 @@ class TestP0(unittest.TestCase):
         self.assertTrue(result["grasp_success"])
         self.assertFalse(result["recovery_success"])
         self.assertIn("STOP", result["checkpoints"])
+
+    def test_reset_ignores_intermediate_contact_and_only_checks_position(self):
+        self.sim.unexpected = lambda *a: (1, 2) if self.sim.state[7] == 0 else None
+        self.sim.grasped = lambda: False
+        self.sim.object_pose = lambda: (np.array([.12, 0., self.sim.state[2] - .02]), np.eye(3))
+        arm, result = self.collect("reset")
+        self.assertTrue(result["recovery_success"])
+        self.assertEqual(arm.phase, "RETURN_SETTLE")
+        self.assertTrue(self.rec["validation"]["collision_check"])
+        self.assertAlmostEqual(result["checkpoints"]["FINAL_OBJECT"]["distance_m"], np.hypot(.02, .02), places=5)
+
+    def test_reset_empty_grasp_runs_to_end_then_rejects(self):
+        self.sim.empty = True
+        arm, result = self.collect("reset")
+        self.assertEqual(arm.phase, "RETURN_SETTLE")
+        self.assertEqual(result["failure_reason"], "object_outside_p0")
+        self.assertFalse(result["recovery_success"])

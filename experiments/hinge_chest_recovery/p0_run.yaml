@@ -74,6 +74,7 @@ recovery:
     ik_rotation_tol_deg: 2
     max_path_steps: 1000
   validation:
+    final_object_radius_m: 0.05  # reset collection only, world distance to taught TCP
     collision_check: true
     verify_right_arm: true
     return_joint_tol: 0.035

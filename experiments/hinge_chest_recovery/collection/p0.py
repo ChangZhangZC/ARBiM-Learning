@@ -30,6 +30,10 @@ def resolve_p0(cfg):
         raise ValueError("P0 requires a proper downward TCP rotation")
     if type(recovery.get("return_to_p0", False)) is not bool:
         raise ValueError("recovery.return_to_p0 must be boolean")
+    radius = recovery["validation"].get("final_object_radius_m")
+    if radius is not None and (not recovery.get("return_to_p0") or type(radius) not in (float, int)
+                               or not np.isfinite(radius) or radius <= 0):
+        raise ValueError("Final object check requires P0 return and positive finite radius")
     grasp = recovery["grasp"]
     if (not recovery["validation"]["collision_check"] or not recovery["validation"]["verify_right_arm"]
             or recovery["right_arm"]["mode"] != "hold_last_action"
@@ -86,7 +90,7 @@ class P0Motion(Oracle):
         self.execute(path, allow_object=self.carrying)
 
     def return_with_object(self, start_z):
-        # Keep carrying=True for scratch collision checks and runtime slip checks.
+        # Strict mode also screens the carried object.
         self.set_phase("RETURN_P0")
         q0 = self.check_q(self.cfg["anchor"]["resolved"]["joints_rad"])
         self.move(self.p0_goal, 0., True)
@@ -94,6 +98,16 @@ class P0Motion(Oracle):
         self.move_to_joints(q0, 0.)
         self.set_phase("RETURN_SETTLE")
         self.hold(0., self.grasp["settle_steps"], True)
+        if self.final_radius is not None:
+            position = self.scene.object_pose()[0]
+            distance = float(np.linalg.norm(position - self.p0_goal.translation()))
+            self.checkpoints["FINAL_OBJECT"] = dict(position_m=position.tolist(),
+                distance_m=distance, radius_m=self.final_radius)
+            print(f"[FINAL_OBJECT] distance={distance*1000:.1f}mm "
+                  f"limit={self.final_radius*1000:.1f}mm", flush=True)
+            if not np.isfinite(distance) or distance > self.final_radius:
+                raise RecoveryFailure("object_outside_p0")
+            return
         for _ in range(3):
             self.hold(0., 1, True)
             self.check_tcp(self.scene.tcp(), self.p0_goal)
@@ -113,7 +127,7 @@ class P0Motion(Oracle):
     def inspect_stage(self, label, start_z, failure=None):
         distance, angle = pose_error(self.scene.tcp(), self.p0_goal)
         dz = float(self.scene.object_pose()[0][2] - start_z)
-        item = dict(phase=self.phase, step=self.steps, contact=bool(self.scene.grasped()),
+        item = dict(phase=self.phase, step=self.steps, contact=None if self.final_radius is not None else bool(self.scene.grasped()),
                     gripper=float(self.obs["observation.state"][7]), lift_m=dz,
                     p0_error_m=distance, p0_angle_deg=math.degrees(angle), failure=failure)
         self.checkpoints[label] = item
@@ -128,9 +142,15 @@ class P0Motion(Oracle):
         """Start V1 staging only at measured P0. Drop every incomplete attempt."""
         from rcs._core.common import Pose
         self.checkpoints = {}
+        self.final_radius = (self.val.get("final_object_radius_m")
+                             if metadata.get("trigger") == "reset" else None)
         start = self.scene.object_pose()
         try:
             self.approach()
+            if self.final_radius is not None:
+                # Only the recorded simulation segment. Keep IK, limits, step
+                # budget and native terminal handling. Do not mutate eval config.
+                self.val = dict(self.val, collision_check=False, verify_right_arm=False)
             returning = self.cfg.get("return_to_p0", False)
             start = self.scene.object_pose()
             source = "reset" if metadata.get("trigger") == "reset" else "ood"
@@ -147,20 +167,26 @@ class P0Motion(Oracle):
             self.move(Pose(translation=grasp, rotation=self.rotation), 1., True)
             self.set_phase("CLOSE_GRIPPER")
             self.hold(0., self.grasp["close_hold_steps"], True)
-            if not self.scene.grasped():
-                raise RecoveryFailure("grasp_failed")
-            self.inspect_stage("CLOSE_CONTACT", start[0][2])
-            self.relative = self.relative_object()
-            self.carrying = True
+            if self.final_radius is None:
+                if not self.scene.grasped():
+                    raise RecoveryFailure("grasp_failed")
+                self.inspect_stage("CLOSE_CONTACT", start[0][2])
+                self.relative = self.relative_object()
+                self.carrying = True
+            else:
+                self.inspect_stage("CLOSED", start[0][2])
             self.set_phase("LIFT")
             lift = self.scene.tcp().translation() + np.array([0., 0., self.grasp["lift_height"]])
             self.move(Pose(translation=lift, rotation=self.rotation), 0., True)
             self.hold(0., self.grasp["settle_steps"], True)
-            end = self.scene.object_pose()
-            lifted = float(end[0][2] - start[0][2])
-            if not self.scene.grasped() or not np.isfinite(lifted) or lifted < self.grasp["min_lift_height"]:
-                raise RecoveryFailure("lift_failed")
-            self.inspect_stage("LIFT_OK", start[0][2])
+            if self.final_radius is None:
+                end = self.scene.object_pose()
+                lifted = float(end[0][2] - start[0][2])
+                if not self.scene.grasped() or not np.isfinite(lifted) or lifted < self.grasp["min_lift_height"]:
+                    raise RecoveryFailure("lift_failed")
+                self.inspect_stage("LIFT_OK", start[0][2])
+            else:
+                self.inspect_stage("LIFT_END", start[0][2])
             if returning:
                 self.return_with_object(start[0][2])
                 self.inspect_stage("RETURN_OK", start[0][2])
@@ -171,7 +197,7 @@ class P0Motion(Oracle):
                 self.inspect_stage("STOP", start[0][2], failure)
             else:
                 print(f"[STOP] phase={self.phase} reason={failure}", flush=True)
-        return {"recovery_success": failure is None, "grasp_success": "LIFT_OK" in self.checkpoints,
+        return {"recovery_success": failure is None, "grasp_success": None if self.final_radius is not None else "LIFT_OK" in self.checkpoints,
                 "checkpoints": self.checkpoints,
                 "failure_reason": failure, "failure_phase": self.phase if failure else None,
                 "planning_attempts": [], "selected_grasp": self.selected_grasp,
