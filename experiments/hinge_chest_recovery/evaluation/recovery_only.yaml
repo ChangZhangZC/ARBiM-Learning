@@ -1,0 +1,78 @@
+env:
+  backend: duobench
+  task: hinge_chest
+  headless: false
+  control_mode: joints
+  relative_to: none
+  frequency: 30
+  camera_resolution: null
+  realtime: true
+  async_control: true
+  binary_gripper: true
+  binarize_state_gripper: true
+  gripper_threshold: 0.9
+  camera_map:
+    observation.images.head: head
+    observation.images.left_wrist: left_wrist
+    observation.images.right_wrist: right_wrist
+
+policy:
+  # Latest timestamped P0 run with last.ckpt. Replace * with a run timestamp to pin.
+  checkpoint_path: "outputs/train_il/hinge_chest_recovery/rl100_dp2d_left/p0_left_head_wrist_*/checkpoints/last.ckpt"
+  device: cuda:0
+  weights: raw
+  deterministic: true
+  n_action_steps: null
+  num_inference_steps: null
+
+rollout:
+  seed: 10000  # separate from the usual collection seeds starting at 42
+  num_episodes: 5
+  execute_steps: 4
+  max_policy_steps: 150
+  completion:
+    min_steps: 10
+    stable_steps: 3
+    closed_gripper_max: 0.1
+    departure_joint_tol: 0.08
+    return_joint_tol: 0.035
+  final_object_radius_m: 0.05  # metric only
+
+output:
+  directory: outputs/recovery/hinge_chest/recovery_only
+  record_video: true
+
+# Shared P0 motion. The file is produced by collection.calibrate_p0.
+recovery:
+  return_to_p0: true
+  anchor:
+    mode: fixed_p0
+    path: outputs/recovery/hinge_chest/p0.yaml
+  target:
+    object_body: HingeChest_black_box_body
+    door_joint: HingeChest_chest_hinge
+  right_arm: {mode: hold_last_action}
+  grasp:
+    pre_grasp_height: 0.06
+    tcp_height_offset: 0.015  # metres above object origin, smaller grasps deeper
+    lift_height: 0.04
+    min_lift_height: 0.025
+    open_hold_steps: 5
+    close_hold_steps: 15
+    settle_steps: 8
+  motion:
+    max_joint_step: 0.03
+    max_translation_step: 0.01
+    max_rotation_step_deg: 5
+    ik_position_tol: 0.002
+    ik_rotation_tol_deg: 2
+    max_path_steps: 1000
+  validation:
+    collision_check: true
+    verify_right_arm: true
+    return_joint_tol: 0.035
+    right_joint_tol: 0.08
+    door_angle_tol: 0.15
+    penetration_tol: 0.001
+    slip_tol: 0.03
+  max_recovery_steps: 500
