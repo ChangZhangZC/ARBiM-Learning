@@ -1,0 +1,122 @@
+# Closed-loop Geometry Flow evaluation only.
+env:
+  backend: duobench
+  task: hinge_chest
+  headless: false
+  control_mode: joints
+  relative_to: none
+  frequency: 30
+  camera_resolution: null
+  realtime: true
+  async_control: true
+  binary_gripper: true
+  binarize_state_gripper: true
+  gripper_threshold: 0.9
+  camera_map:
+    observation.images.head: head
+    observation.images.left_wrist: left_wrist
+    observation.images.right_wrist: right_wrist
+
+policy:
+  checkpoint_path: outputs/train_il/duobench_hinge_chest/rl100_dp2d/run_20261116_152846/checkpoints/last.ckpt
+  weights: raw
+  device: cuda:0
+  deterministic: true
+  n_action_steps: null
+  num_inference_steps: null
+
+rollout:
+  execute_steps: 8
+  max_env_steps: 1500
+  post_success_steps: 5
+  seed: 42
+  num_episodes: 5
+
+geometry_flow:
+  model_dir: outputs/failure_detection/models_right100left120_withGeo_windows8-16
+  device: cuda:0
+da3:
+  device: cuda:0
+inference:
+  inference_stride: 8
+  left_nll_threshold: 1000
+  right_nll_threshold: 600
+  nll_consecutive: 1
+  stop_on_ood: true
+output:
+  live_view: false
+  record_video: false
+
+# Shared P0 motion. The file is produced by collection.calibrate_p0.
+recovery:
+  return_to_p0: true
+  anchor:
+    mode: fixed_p0
+    path: outputs/recovery/hinge_chest/p0.yaml
+  target:
+    object_body: HingeChest_black_box_body
+    door_joint: HingeChest_chest_hinge
+  right_arm: {mode: hold_last_action}
+  grasp:
+    pre_grasp_height: 0.06
+    tcp_height_offset: 0.015  # metres above object origin, smaller grasps deeper
+    lift_height: 0.04
+    min_lift_height: 0.025
+    open_hold_steps: 5
+    close_hold_steps: 15
+    settle_steps: 8
+  motion:
+    max_joint_step: 0.03
+    max_translation_step: 0.01
+    max_rotation_step_deg: 5
+    ik_position_tol: 0.002
+    ik_rotation_tol_deg: 2
+    max_path_steps: 1000
+  validation:
+    collision_check: true
+    verify_right_arm: true
+    return_joint_tol: 0.035
+    right_joint_tol: 0.08
+    door_angle_tol: 0.15
+    penetration_tol: 0.001
+    slip_tol: 0.03
+  max_recovery_steps: 500
+routing:
+  enabled: true
+  right_enabled: false
+  policies:
+    recovery_left:
+      arm: left
+      checkpoint_path: null  # pass --left-checkpoint after retraining
+      device: cuda:0
+      weights: raw
+      deterministic: true
+      n_action_steps: null
+      num_inference_steps: null
+  routes:
+    left_ood: {left: recovery_left, right: hold}
+    right_ood: abort
+    both_ood: {left: recovery_left, right: hold}
+  ood_pause_seconds: 5.0
+  execute_steps: 4
+  max_recovery_steps: 150
+  max_attempts: 3  # total per environment episode
+  reverse_trajectory:
+    joint_tolerance: 0.035
+    settle_steps: 5
+  completion:
+    mode: anchor
+    min_steps: 10
+    stable_steps: 3
+    closed_gripper_max: 0.1
+    departure_joint_tol: 0.08
+    return_joint_tol: 0.035
+  resume_base_policy: true
+  oracle_metrics: true
+  target_body: HingeChest_black_box_body
+  door_joint: HingeChest_chest_hinge
+  output:
+    directory: outputs/recovery/hinge_chest/eval
+    run_name: closed_loop_{timestep}
+    live_view: true
+    record_video: true
