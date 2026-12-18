@@ -100,7 +100,8 @@ class TestP0(unittest.TestCase):
         self.sim = Simulation()
         self.cfg = yaml.safe_load(Path(__file__).with_name("p0_run.yaml").read_text())
         self.rec = self.cfg["recovery"]
-        self.rec["output"].update(speed=1., pause_seconds=0.)
+        self.assertEqual(self.rec["output"]["speed"], 1.)
+        self.assertEqual(self.rec["output"]["pause_seconds"], 0.)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "p0.yaml"
             path.write_text(yaml.safe_dump({"p0": dict(task="hinge_chest", arm="left",
@@ -122,6 +123,7 @@ class TestP0(unittest.TestCase):
         self.assertTrue(result["recovery_success"])
         episode = arm.record.finish(result)
         n, _ = validate_episode(episode)
+        self.assertAlmostEqual(episode["actions"][:, 2].min(), .015, places=5)
         self.assertEqual(n + episode["metadata"]["handover_steps"], len(self.sim.commands))
         np.testing.assert_allclose(episode["observations"][STATE][0, :8], Q0 + [1.])
         np.testing.assert_allclose(episode["observations"][STATE][-1, :8], Q0 + [0.])
@@ -146,6 +148,7 @@ class TestP0(unittest.TestCase):
         self.assertFalse(result["recovery_success"])
 
     def test_lift_only_config(self):
+        self.rec["grasp"]["tcp_height_offset"] = .02  # legacy grasp height
         del self.rec["return_to_p0"]
         self.rec["validation"].pop("final_object_radius_m", None)
         arm, result = self.collect()
@@ -294,7 +297,7 @@ class TestP0(unittest.TestCase):
             self.rec["anchor"]["path"] = str(pose)
             path.write_text(yaml.safe_dump(self.cfg))
             argv = ["collect", "--config", str(path), "--output", str(out),
-                    "--episodes", "4", "--target-success", "2"]
+                    "--episodes", "4", "--target-success", "2", "--grasp-z-mm", "12"]
             with patch.dict(sys.modules, {"arbim.envs.duobench": env_api,
                                          "arbim.geometry_flow.detector": None}), \
                     patch.object(privileged, "Scene", return_value=self.sim), \
@@ -310,6 +313,7 @@ class TestP0(unittest.TestCase):
                 data = np.load(out / "staging" / f"episode_{i:06d}.npy", allow_pickle=True).item()
                 ep = data["episodes"][0]
                 validate_episode(ep)
+                self.assertAlmostEqual(ep["actions"][:, 2].min(), .012, places=5)
                 self.assertEqual(ep["metadata"]["seed"], 42 + i)
                 self.assertEqual(ep["metadata"]["trigger"], "reset")
                 self.assertNotIn("ood_left_joints", ep["metadata"])

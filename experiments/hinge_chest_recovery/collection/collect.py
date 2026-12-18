@@ -41,9 +41,17 @@ def main():
     p.add_argument("--output")
     p.add_argument("--speed", type=float, help="P0 preview speed, 0.5 for half speed, 1 for native")
     p.add_argument("--pause-seconds", type=float, help="Wall pause at grasp, lift, return or failure")
+    p.add_argument("--grasp-z-mm", type=float,
+                   help="TCP world Z above object body origin in mm, overrides tcp_height_offset")
     args = p.parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text())
     ec, rc, recovery = cfg["env"], cfg["rollout"], cfg["recovery"]
+    if args.grasp_z_mm is not None:
+        recovery["grasp"]["tcp_height_offset"] = args.grasp_z_mm / 1000.
+    offset = recovery["grasp"]["tcp_height_offset"]
+    if type(offset) not in (int, float) or not np.isfinite(offset):
+        p.error("Grasp Z offset must be finite")
+    print(f"[GRASP] TCP Z = object Z + {offset * 1000:g} mm", flush=True)
     direct = recovery["trigger"] == {"mode": "reset"}
     preview = recovery["output"]
     speed = args.speed if args.speed is not None else preview.get("speed", 1.)

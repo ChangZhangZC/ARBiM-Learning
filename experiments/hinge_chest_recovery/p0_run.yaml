@@ -60,7 +60,7 @@ recovery:
   trigger: {mode: reset}  # Collection only. Eval still uses Geometry Flow OOD.
   grasp:
     pre_grasp_height: 0.06
-    tcp_height_offset: 0.02
+    tcp_height_offset: 0.015  # metres above object origin, smaller grasps deeper
     lift_height: 0.04
     min_lift_height: 0.025
     open_hold_steps: 5
@@ -94,8 +94,8 @@ recovery:
   output:
     directory: outputs/recovery/hinge_chest
     run_name: p0_reset_{timestep}
-    speed: 0.5  # preview only, recorded data stays at 30 Hz
-    pause_seconds: 2.0
+    speed: 1.0  # preview only, recorded data stays at 30 Hz
+    pause_seconds: 0.0
     record_video: false
 
 routing:
