@@ -87,7 +87,8 @@ routing:
   policies:
     recovery_left:
       arm: left
-      checkpoint_path: null  # pass --left-checkpoint after retraining
+      # Latest timestamped P0 run with last.ckpt. Replace * with a run timestamp to pin.
+      checkpoint_path: "outputs/train_il/hinge_chest_recovery/rl100_dp2d_left/p0_left_head_wrist_*/checkpoints/last.ckpt"
       device: cuda:0
       weights: raw
       deterministic: true

@@ -5,6 +5,7 @@ import json
 import sys
 from types import SimpleNamespace as NS
 import unittest
+import tempfile
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -150,3 +151,30 @@ class ClosedLoop(unittest.TestCase):
         monitor.observe(self.sim, 40)
         self.assertEqual(monitor.windows[-1][1], [8, 24, 0])
         self.assertEqual(monitor.windows[0][0].flatten().tolist(), [0, 16, 111])
+
+
+    def test_yaml_checkpoint(self):
+        policy = self.cfg["routing"]["policies"]["recovery_left"]
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            policy["checkpoint_path"] = str(root / Path(policy["checkpoint_path"]))
+            paths = []
+            for stamp in ("20261218_123000", "20261218_100000", "20261218_143000"):
+                path = Path(policy["checkpoint_path"].replace("*", stamp))
+                path.parent.mkdir(parents=True)
+                paths.append(path)
+            paths[0].touch()
+            paths[1].touch()
+            loop.resolve_checkpoint(self.cfg, argparse.ArgumentParser())
+            self.assertEqual(policy["checkpoint_path"], str(paths[0].resolve()))
+            policy["checkpoint_path"] = str(paths[1])
+            loop.resolve_checkpoint(self.cfg, argparse.ArgumentParser())
+            self.assertEqual(policy["checkpoint_path"], str(paths[1].resolve()))
+
+    def test_missing_checkpoint(self):
+        parser = Mock()
+        parser.error.side_effect = ValueError
+        with tempfile.TemporaryDirectory() as d:
+            self.cfg["routing"]["policies"]["recovery_left"]["checkpoint_path"] = d + "/*/last.ckpt"
+            with self.assertRaises(ValueError):
+                loop.resolve_checkpoint(self.cfg, parser)

@@ -322,6 +322,7 @@ def main(*, closed_loop=None):
         p.error("Set validated left NLL threshold and stop_on_ood")
     if closed_loop:
         closed_loop.validate(cfg, p)
+        closed_loop.resolve_checkpoint(cfg, p)
     elif routing.get("resume_base_policy", False) is not False:
         p.error("Single-takeover diagnostic requires routing.resume_base_policy: false")
     runner = closed_loop.evaluate_episode if closed_loop else evaluate_episode

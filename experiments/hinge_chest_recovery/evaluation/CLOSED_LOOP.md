@@ -1,11 +1,13 @@
 # Hinge Chest 闭环评估
 
 在仓库根目录使用现有 ARBiM 环境，检查 closed_loop.yaml 中的基模、Flow 和标定 P0 路径。
-P0_CKPT 应指向用同一标定和完整返回轨迹训练的左臂模型。
+左臂模型由 routing.policies.recovery_left.checkpoint_path 指定。默认按训练目录名排序，
+选择已有 checkpoints/last.ckpt 的最新 p0_left_head_wrist_ 时间戳目录。确认该模型使用同一 P0
+标定及完整返回轨迹。要固定某次训练，把 * 换成对应时间戳。实际路径见启动日志和 config_resolved.yaml。
 
 ```bash
 python -m experiments.hinge_chest_recovery.evaluation.evaluate_closed_loop \
-  --episodes 1 --left-checkpoint "$P0_CKPT"
+  --config experiments/hinge_chest_recovery/evaluation/closed_loop.yaml --episodes 1
 ```
 
 - 基模使用成熟 monitored rollout。检测步长须为基模执行步数的整数倍，保证首次报警与实际停止位置对齐。

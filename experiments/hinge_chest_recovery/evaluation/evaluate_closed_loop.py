@@ -1,4 +1,6 @@
 """Closed-loop P0 routing with a paused Base clock and a continuous simulator."""
+import glob
+from pathlib import Path
 import sys
 import time
 import numpy as np
@@ -11,6 +13,24 @@ from .metrics import snapshot
 from ..collection.p0 import P0Motion
 from ..collection.oracle import RecoveryFailure
 from ..collection.privileged import Scene
+
+
+def resolve_checkpoint(cfg, parser):
+    """Resolve the recovery model before loading CUDA or saving the run config."""
+    policy = cfg["routing"]["policies"]["recovery_left"]
+    pattern = policy.get("checkpoint_path")
+    if not pattern:
+        parser.error("Set routing.policies.recovery_left.checkpoint_path in the evaluation YAML")
+    path = Path(pattern).expanduser()
+    if "*" in pattern:
+        candidates = [p for p in map(Path, glob.iglob(str(path))) if p.is_file()]
+        if not candidates:
+            parser.error(f"No recovery checkpoint matches {pattern}. Check the YAML path.")
+        path = max(candidates, key=lambda p: p.parent.parent.name)
+    if not path.is_file():
+        parser.error(f"Recovery checkpoint not found: {path}")
+    policy["checkpoint_path"] = str(path.resolve())
+    print(f"[RECOVERY LEFT] checkpoint={policy['checkpoint_path']}", flush=True)
 
 
 def validate(cfg, parser):
