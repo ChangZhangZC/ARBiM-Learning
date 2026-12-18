@@ -117,7 +117,9 @@ def export(paths, root, repo_id, min_steps=4, use_videos=True):
                     frame = {k: np.ascontiguousarray(obs[k][t]) for k in CAMERAS}
                     frame.update({k: state_view(obs[STATE][t], anchor, k) for k in STATE_NAMES})
                     frame["action"] = np.asarray(actions[t,:8], np.float32).copy()
-                    frame["task"] = ("grasp the object with the left arm and lift slightly"
+                    frame["task"] = ("grasp the object with the left arm, lift and return to P0"
+                                     if protocol[0] == "p0_grasp_return" else
+                                     "grasp the object with the left arm and lift slightly"
                                      if protocol[0] == "p0_grasp_lift" else
                                      "recover left grasp and return to the failure anchor")
                     ds.add_frame(frame)

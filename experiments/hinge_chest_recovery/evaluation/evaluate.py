@@ -166,7 +166,8 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
                "route": route, "stop_state": np.asarray(obs[state_key]).tolist(),
                "last_base_action": hold.tolist(), "completion": None, "end_step": None}
     attempts.append(attempt)
-    fixed = routing["completion"]["mode"] == "lift"
+    fixed = cfg.get("recovery", {}).get("anchor", {}).get("mode") == "fixed_p0"
+    returning = fixed and cfg["recovery"].get("return_to_p0", False)
     if fixed:
         recovery = cfg["recovery"]
         scene = Scene(boundary, recovery)
@@ -205,13 +206,16 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
             return summary()
 
     anchors = {side: np.asarray(obs[state_key])[SLICES[side]][:7].copy() for side in selected}
+    if returning:
+        anchors["left"] = np.asarray(recovery["anchor"]["resolved"]["joints_rad"], float)
     attempt["anchor"] = {k: v.tolist() for k, v in anchors.items()}
     sources = tuple(dict.fromkeys(selected.values()))
     for name in sources:
         learned[name].reset(obs)
     if "base" in route.values():
         base.reset(obs)
-    gate = LiftCompletion(routing["completion"], scene) if fixed else Completion(anchors, routing["completion"])
+    gate = (LiftCompletion(routing["completion"], scene) if fixed and not returning
+            else Completion(anchors, routing["completion"]))
     if routing["oracle_metrics"]:
         attempt["oracle_start"] = snapshot(boundary.env, routing)
     print(f"[ROUTE] step={step} {route}", flush=True)
@@ -276,6 +280,8 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
             attempt["object_lift_m"] = dz
             attempt["verified_lift"] = (attempt["oracle_grasp_held"]
                                         and dz >= recovery["grasp"]["min_lift_height"])
+            if returning:
+                attempt["verified_return"] = completion == "gate_complete" and attempt["verified_lift"]
     result = {"gate_complete": "recovery_only", "timeout": "recovery_timeout",
               "episode_budget": "episode_budget", "native_terminal": "native_terminal"}[completion]
     if native_success and completion == "native_terminal":
@@ -318,14 +324,20 @@ def main():
     completion = routing["completion"]
     p0 = resolve_p0(cfg)
     if p0:
-        if (completion["mode"] != "lift" or routing["right_enabled"]
+        if cfg["recovery"].get("return_to_p0", False):
+            if (completion["mode"] != "anchor"
+                    or not 0 < completion["return_joint_tol"] < completion["departure_joint_tol"]):
+                p.error("P0 return requires anchor completion and valid joint tolerances")
+        elif (completion["mode"] != "lift"
+              or not 0 < completion["lift_m"] <= cfg["recovery"]["grasp"]["lift_height"]):
+            p.error("Lift-only P0 requires lift completion")
+        if (routing["right_enabled"]
                 or routing["routes"]["right_ood"] != "abort"
                 or any(routing["routes"][k] != {"left": "recovery_left", "right": "hold"}
                        for k in ("left_ood", "both_ood"))
-                or not 0 < completion["lift_m"] <= cfg["recovery"]["grasp"]["lift_height"]
                 or not 0 <= completion["closed_gripper_max"] < 1
                 or min(completion["min_steps"], completion["stable_steps"]) < 1):
-            p.error("Fixed P0 requires left-only recovery, right hold and lift completion")
+            p.error("Fixed P0 requires left-only recovery, right hold and valid completion settings")
         if routing["enabled"] and not routing["policies"]["recovery_left"]["checkpoint_path"]:
             p.error("Supply the newly trained P0 model with --left-checkpoint")
     elif completion["mode"] not in ("anchor", "fixed_steps") or any(
@@ -407,6 +419,8 @@ def main():
             if p0:
                 extra["p0_handover_completions"] = sum("policy_start_step" in x for x in attempts)
                 if routing["oracle_metrics"]:
+                    if cfg["recovery"].get("return_to_p0", False):
+                        extra["verified_returns"] = sum(x.get("verified_return", False) for x in attempts)
                     extra["verified_lifts"] = sum(x.get("verified_lift", False) for x in attempts)
             (out/"summary.json").write_text(json.dumps({"episodes":results, **extra,
                 "completed_episodes":len(results),

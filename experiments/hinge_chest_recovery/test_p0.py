@@ -123,6 +123,31 @@ class TestP0(unittest.TestCase):
         n, _ = validate_episode(episode)
         self.assertEqual(n + episode["metadata"]["handover_steps"], len(self.sim.commands))
         np.testing.assert_allclose(episode["observations"][STATE][0, :8], Q0 + [1.])
+        np.testing.assert_allclose(episode["observations"][STATE][-1, :8], Q0 + [0.])
+        self.assertAlmostEqual(result["object_pose_end"][0][2], .13, places=5)
+        self.assertEqual(arm.phase, "RETURN_SETTLE")
+        self.assertEqual(episode["metadata"]["skill"], "p0_grasp_return")
+
+    def test_return_collision_rejected(self):
+        def screen(path, allow_object, carrying):
+            if carrying and path[-1][2] > .10:
+                self.assertTrue(allow_object)
+                raise ValueError("planned_collision")
+        self.sim.check_waypoints = screen
+        arm, result = self.collect()
+        self.assertEqual(arm.phase, "RETURN_P0")
+        self.assertFalse(result["recovery_success"])
+
+    def test_return_grasp_lost(self):
+        grasped = self.sim.grasped
+        self.sim.grasped = lambda: grasped() and self.sim.state[2] < .11
+        _, result = self.collect()
+        self.assertFalse(result["recovery_success"])
+
+    def test_lift_only_config(self):
+        del self.rec["return_to_p0"]
+        arm, result = self.collect()
+        self.assertTrue(result["recovery_success"])
         self.assertAlmostEqual(result["object_pose_end"][0][2], .04, places=5)
         self.assertEqual(arm.phase, "LIFT")
 
@@ -142,7 +167,7 @@ class TestP0(unittest.TestCase):
                 export([stage], root, "test/p0")
                 frame = api.create.return_value.add_frame.call_args.args[0]
                 self.assertEqual(frame["action"].shape, (8,))
-                self.assertIn("lift", frame["task"])
+                self.assertIn("return to P0", frame["task"])
                 old = dict(ep, metadata=dict(ep["metadata"]))
                 del old["metadata"]["skill"], old["metadata"]["p0"]
                 save_stage(stage, [ep, old], 30)
@@ -177,7 +202,8 @@ class TestP0(unittest.TestCase):
         self.model = Mock()
         chunk = np.zeros((4, 8))
         chunk[:, 2] = .02
-        self.model.chunk.side_effect = [chunk, chunk, chunk + [0, 0, .04, 0, 0, 0, 0, 0]]
+        self.model.chunk.side_effect = [chunk, chunk, chunk + [0, 0, .04, 0, 0, 0, 0, 0],
+                                        np.tile(Q0 + [0.], (4, 1))]
         self.trace = {}
         display = Mock()
         def metric(*args):
@@ -198,6 +224,8 @@ class TestP0(unittest.TestCase):
     def test_eval_handover(self):
         item = self.rollout()["recoveries"][0]
         self.assertTrue(item["verified_lift"])
+        self.assertTrue(item["verified_return"])
+        self.assertEqual(item["recovery_steps"], 15)
         self.assertEqual(item["completion"], "gate_complete")
         self.assertEqual(item["policy_start_step"], 8 + item["handover_steps"])
         self.assertEqual(self.trace["recovery_chunks"][0]["step"], item["policy_start_step"])
@@ -208,6 +236,21 @@ class TestP0(unittest.TestCase):
         item = self.rollout()["recoveries"][0]
         self.assertEqual(item["completion"], "gate_complete")
         self.assertFalse(item["verified_lift"])
+        self.assertFalse(item["verified_return"])
+
+    def test_lift_alone_does_not_finish_return(self):
+        self.cfg["routing"]["max_recovery_steps"] = 12
+        item = self.rollout()["recoveries"][0]
+        self.assertEqual(item["completion"], "timeout")
+        self.assertTrue(item["verified_lift"])
+        self.assertFalse(item["verified_return"])
+
+    def test_eval_lift_only_config(self):
+        del self.rec["return_to_p0"]
+        self.cfg["routing"]["completion"].update(mode="lift", lift_m=.025)
+        item = self.rollout()["recoveries"][0]
+        self.assertEqual(item["recovery_steps"], 12)
+        self.assertNotIn("verified_return", item)
 
     def test_eval_blocked(self):
         self.sim.blocked = True

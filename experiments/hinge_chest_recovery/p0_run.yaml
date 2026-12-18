@@ -49,6 +49,7 @@ output:
 
 # Shared P0 motion. The file is produced by collection.calibrate_p0.
 recovery:
+  return_to_p0: true
   anchor:
     mode: fixed_p0
     path: outputs/recovery/hinge_chest/p0.yaml
@@ -114,11 +115,12 @@ routing:
   max_recovery_steps: 150
   max_attempts: 1
   completion:
-    mode: lift
+    mode: anchor
     min_steps: 10
     stable_steps: 3
     closed_gripper_max: 0.1
-    lift_m: 0.025
+    departure_joint_tol: 0.08
+    return_joint_tol: 0.035
   resume_base_policy: false
   oracle_metrics: true
   target_body: HingeChest_black_box_body

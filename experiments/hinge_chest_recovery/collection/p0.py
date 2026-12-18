@@ -27,6 +27,8 @@ def resolve_p0(cfg):
     if (not np.allclose(rot.T @ rot, np.eye(3), atol=1e-5)
             or np.linalg.det(rot) < 0 or rot[2, 2] > -math.cos(math.radians(2))):
         raise ValueError("P0 requires a proper downward TCP rotation")
+    if type(recovery.get("return_to_p0", False)) is not bool:
+        raise ValueError("recovery.return_to_p0 must be boolean")
     grasp = recovery["grasp"]
     if (not recovery["validation"]["collision_check"] or not recovery["validation"]["verify_right_arm"]
             or recovery["right_arm"]["mode"] != "hold_last_action"
@@ -48,6 +50,7 @@ class P0Motion(Oracle):
         q0 = self.check_q(p0["joints_rad"])
         self.rotation = np.asarray(p0["tcp_rotation"], float)
         goal = Pose(translation=np.asarray(p0["tcp_xyz_m"], float), rotation=self.rotation)
+        self.p0_goal = goal
         fk = self.robot.to_pose_in_world_coordinates(
             self.solver.forward(q0, self.robot.get_config().tcp_offset))
         self.check_tcp(fk, goal)
@@ -64,9 +67,7 @@ class P0Motion(Oracle):
             self.move(Pose(translation=retreat, rotation=tcp.rotation_m()), 1.)
         # Target the taught joints to remove redundant-IK branch ambiguity.
         self.set_phase("P0_MOVE")
-        q = self.q()
-        n = max(1, math.ceil(np.max(np.abs(q0 - q)) / self.motion["max_joint_step"]))
-        self.execute([self.action(q + (q0 - q) * i / n, 1.) for i in range(1, n + 1)])
+        self.move_to_joints(q0, 1.)
         self.set_phase("P0_SETTLE")
         self.hold(1., self.grasp["settle_steps"])
         for _ in range(3):
@@ -76,6 +77,31 @@ class P0Motion(Oracle):
                     or self.obs["observation.state"][7] != 1.):
                 raise RecoveryFailure("p0_not_settled")
         return self.obs
+
+    def move_to_joints(self, q0, gripper):
+        q = self.q()
+        n = max(1, math.ceil(np.max(np.abs(q0 - q)) / self.motion["max_joint_step"]))
+        path = [self.action(q + (q0 - q) * i / n, gripper) for i in range(1, n + 1)]
+        self.execute(path, allow_object=self.carrying)
+
+    def return_with_object(self, start_z):
+        # Keep carrying=True for scratch collision checks and runtime slip checks.
+        self.set_phase("RETURN_P0")
+        q0 = self.check_q(self.cfg["anchor"]["resolved"]["joints_rad"])
+        self.move(self.p0_goal, 0., True)
+        # Resolve residual redundant-joint differences at the taught TCP.
+        self.move_to_joints(q0, 0.)
+        self.set_phase("RETURN_SETTLE")
+        self.hold(0., self.grasp["settle_steps"], True)
+        for _ in range(3):
+            self.hold(0., 1, True)
+            self.check_tcp(self.scene.tcp(), self.p0_goal)
+            if np.max(np.abs(self.check_q(self.q()) - q0)) > self.val["return_joint_tol"]:
+                raise RecoveryFailure("p0_return_joint_error")
+            dz = float(self.scene.object_pose()[0][2] - start_z)
+            if (self.obs["observation.state"][7] != 0. or not self.scene.grasped()
+                    or not np.isfinite(dz) or dz < self.grasp["min_lift_height"]):
+                raise RecoveryFailure("p0_return_grasp_lost")
 
     def check_tcp(self, actual, goal):
         pos, rot = pose_error(actual, goal)
@@ -88,11 +114,12 @@ class P0Motion(Oracle):
         from rcs._core.common import Pose
         try:
             self.approach()
+            returning = self.cfg.get("return_to_p0", False)
             start = self.scene.object_pose()
             self.record = Episode(self.obs, {**metadata, "anchor_left_joints": self.q(),
                 "ood_left_joints": self.anchor.copy(), "object_pose_ood": metadata["object_pose_start"],
                 "object_pose_start": start, "handover_steps": self.steps,
-                "p0": self.cfg["anchor"]["resolved"], "skill": "p0_grasp_lift"})
+                "p0": self.cfg["anchor"]["resolved"], "skill": "p0_grasp_return" if returning else "p0_grasp_lift"})
             self.selected_grasp = {"mode": "fixed_p0", "rotation": self.rotation.tolist()}
             grasp = start[0] + [0., 0., self.grasp["tcp_height_offset"]]
             above = grasp + [0., 0., self.grasp["pre_grasp_height"]]
@@ -114,6 +141,8 @@ class P0Motion(Oracle):
             lifted = float(end[0][2] - start[0][2])
             if not self.scene.grasped() or not np.isfinite(lifted) or lifted < self.grasp["min_lift_height"]:
                 raise RecoveryFailure("lift_failed")
+            if returning:
+                self.return_with_object(start[0][2])
             failure = None
         except RecoveryFailure as exc:
             failure = str(exc)
