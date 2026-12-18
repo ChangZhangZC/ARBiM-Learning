@@ -8,6 +8,7 @@ import yaml
 import numpy as np
 
 from .recorder import Episode
+from .p0 import P0Motion, resolve_p0
 from .storage import EpisodeStore, write_summary
 from .rollout import run
 from .budget import resolve_target, collection_stats, stop_for_budget, progress_line
@@ -40,7 +41,8 @@ def main():
         p.error("V1 supports one attempt and no resumption")
     if recovery["trigger"] != {"arm": "left", "stop_mode": "immediate", "include_both_arms_ood": True}:
         p.error("V1 requires immediate left-inclusive OOD trigger")
-    if recovery["anchor"] != {"mode": "current_joint_position", "keep_gripper_closed": True} or recovery["right_arm"]["mode"] != "hold_last_action":
+    p0 = resolve_p0(cfg)
+    if (not p0 and recovery["anchor"] != {"mode": "current_joint_position", "keep_gripper_closed": True}) or recovery["right_arm"]["mode"] != "hold_last_action":
         p.error("Unsupported anchor or right-arm mode")
     if recovery["dataset"]["format"] != "npy":
         p.error("V1 only supports NPY recovery stages")
@@ -169,21 +171,27 @@ def main():
                     status["ood_arms"] = list(event.arms)
                     obs, last = ctx["observation"], ctx["last_action"]
                     scene = Scene(adapter, recovery)
-                    record = Episode(obs, {"episode_index": ep, "seed": seed,
+                    metadata = {"episode_index": ep, "seed": seed,
                         "detection_step": event.env_step, "stop_step": ctx["step"],
                         "ood_arms": list(event.arms), "left_nll": float(event.left_nll),
                         "right_nll": float(event.right_nll), "anchor_left_joints": obs[spec["state_key"]][:7].copy(),
-                        "right_hold_action": last[8:].copy(), "object_pose_start": scene.object_pose()})
-                    oracle = Oracle(adapter, scene, recovery, obs, last, record,
+                        "right_hold_action": last[8:].copy(), "object_pose_start": scene.object_pose()}
+                    motion = P0Motion if p0 else Oracle
+                    record = None if p0 else Episode(obs, metadata)
+                    oracle = motion(adapter, scene, recovery, obs, last, record,
                         on_step=(lambda k, info: video.frame(adapter.last_raw_observation,
                             ctx["step"] + k, info.get("stage", "?"), "RECOVERY_LEFT " + oracle.phase, latest_score)) if video else None)
-                    result = oracle.recover()
+                    result = oracle.collect(metadata) if p0 else oracle.recover()
+                    if p0:
+                        record = oracle.record
+                        status["handover_steps"] = oracle.steps if record is None else record.metadata["handover_steps"]
                     status.update(recovery_success=result["recovery_success"],
-                                  failure_reason=result["failure_reason"], recovery_steps=oracle.steps,
+                                  failure_reason=result["failure_reason"], recovery_steps=oracle.steps - status.get("handover_steps", 0),
                                   failure_phase=result["failure_phase"],
                                   planning_attempts=result["planning_attempts"],
                                   selected_grasp=result["selected_grasp"])
-                    if not oracle.diagnostic_only and recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]:
+                    save = recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]
+                    if save and not oracle.diagnostic_only and (not p0 or result["recovery_success"]):
                         store.append(record.finish(result))
                         status["saved"] = True
                     # Release full RGB frame buffers; only counts stay in memory.

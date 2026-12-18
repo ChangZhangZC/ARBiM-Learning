@@ -69,6 +69,7 @@ def export(paths, root, repo_id, min_steps=4, use_videos=True):
         raise ValueError("Use unique stage files, new output root and positive min_steps")
     # Preflight before creating dataset; at most one stage file in RAM.
     selected, shapes, fps = [], None, None
+    protocol = None
     for path in paths:
         stage = read_stage(path)
         if fps is None:
@@ -81,6 +82,11 @@ def export(paths, root, repo_id, min_steps=4, use_videos=True):
             n, current_shapes = validate_episode(ep)
             if n < min_steps:
                 continue
+            meta = ep["metadata"]
+            current = (meta.get("skill", "anchor"), meta.get("p0"))
+            if protocol is not None and protocol != current:
+                raise ValueError("Mixed recovery skills or different P0 calibrations")
+            protocol = current
             if shapes is None:
                 shapes = current_shapes
             if shapes != current_shapes:
@@ -111,7 +117,9 @@ def export(paths, root, repo_id, min_steps=4, use_videos=True):
                     frame = {k: np.ascontiguousarray(obs[k][t]) for k in CAMERAS}
                     frame.update({k: state_view(obs[STATE][t], anchor, k) for k in STATE_NAMES})
                     frame["action"] = np.asarray(actions[t,:8], np.float32).copy()
-                    frame["task"] = "recover left grasp and return to the failure anchor"
+                    frame["task"] = ("grasp the object with the left arm and lift slightly"
+                                     if protocol[0] == "p0_grasp_lift" else
+                                     "recover left grasp and return to the failure anchor")
                     ds.add_frame(frame)
                 ds.save_episode()
                 provenance.append({"source": source, "episode_index": index, "frames": n,

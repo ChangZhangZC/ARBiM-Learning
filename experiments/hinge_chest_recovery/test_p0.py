@@ -1,0 +1,233 @@
+"""CPU tests with a translational arm double and the real monitored rollout."""
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+import yaml
+
+from .collection.p0 import P0Motion, resolve_p0
+from .evaluation import evaluate
+from .training.dataset import CAMERAS, STATE, export, validate_episode
+from .collection.recorder import save_stage
+
+ROT = np.diag([1., -1., -1.])
+Q0 = [.1, 0., .15, 0., 0., 0., 0.]
+HOLD = np.arange(8, dtype=np.float32) / 10
+
+
+class Pose:
+    def __init__(self, translation, rotation):
+        self.xyz, self.rot = np.asarray(translation), np.asarray(rotation)
+
+    def translation(self):
+        return self.xyz
+
+    def rotation_m(self):
+        return self.rot
+
+    def interpolate(self, other, t):
+        np.testing.assert_allclose(self.rot, other.rot)
+        return Pose(self.xyz + (other.xyz - self.xyz) * t, self.rot)
+
+
+class Simulation:
+    """Identity IK for translation, constant tool rotation and contact at z=.02."""
+    env = data = last_raw_observation = None
+    blocked = False
+    empty = False
+
+    def __init__(self):
+        self.robots = {"left": self}
+        self.commands = []
+
+    def reset(self, **kwargs):
+        self.state = np.r_[np.zeros(7), 1., HOLD]
+        return self.obs(), {"success": False}
+
+    def obs(self):
+        return {STATE: self.state.copy(), **{k: np.zeros((2, 2, 3), np.uint8) for k in CAMERAS}}
+
+    def step(self, a):
+        np.testing.assert_allclose(a[8:], HOLD)
+        self.commands.append(a.copy())
+        self.state = a.copy()
+        return self.obs(), 1., False, False, {"success": False}
+
+    def tcp(self):
+        return Pose(self.state[:3], ROT)
+
+    def grasped(self):
+        return not self.empty and self.state[7] == 0
+
+    def object_pose(self):
+        z = self.state[2] - .02 if self.grasped() else 0.
+        return np.array([.12, 0., z]), np.eye(3)
+
+    def get_config(self):
+        return NS(tcp_offset=None, joint_limits=np.array([[-1.] * 7, [1.] * 7]))
+
+    def forward(self, q, offset):
+        return Pose(q[:3], ROT)
+
+    def inverse(self, goal, seed, offset):
+        return np.r_[goal.xyz, seed[3:]]
+
+    def check_waypoints(self, *args):
+        if self.blocked:
+            raise ValueError("planned_collision")
+
+    def unexpected(self, *args):
+        return None
+
+    def door_angle(self):
+        return 0.
+
+    def get_ik(self):
+        return self
+
+    def to_pose_in_world_coordinates(self, pose):
+        return pose
+
+    to_pose_in_robot_coordinates = to_pose_in_world_coordinates
+
+
+class TestP0(unittest.TestCase):
+    def setUp(self):
+        self.sim = Simulation()
+        self.cfg = yaml.safe_load(Path(__file__).with_name("p0_run.yaml").read_text())
+        self.rec = self.cfg["recovery"]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "p0.yaml"
+            path.write_text(yaml.safe_dump({"p0": dict(task="hinge_chest", arm="left",
+                frame="world", gripper=1., joints_rad=Q0, tcp_xyz_m=Q0[:3], tcp_rotation=ROT.tolist())}))
+            self.rec["anchor"]["path"] = str(path)
+            resolve_p0(self.cfg)
+        modules = patch.dict(sys.modules, {"rcs._core.common": NS(Pose=Pose)})
+        modules.start()
+        self.addCleanup(modules.stop)
+
+    def collect(self):
+        obs, _ = self.sim.reset()
+        arm = P0Motion(self.sim, self.sim, self.rec, obs, obs[STATE], None)
+        result = arm.collect({"right_hold_action": HOLD, "object_pose_start": self.sim.object_pose()})
+        return arm, result
+
+    def test_staging_starts_after_handover(self):
+        arm, result = self.collect()
+        self.assertTrue(result["recovery_success"])
+        episode = arm.record.finish(result)
+        n, _ = validate_episode(episode)
+        self.assertEqual(n + episode["metadata"]["handover_steps"], len(self.sim.commands))
+        np.testing.assert_allclose(episode["observations"][STATE][0, :8], Q0 + [1.])
+        self.assertAlmostEqual(result["object_pose_end"][0][2], .04, places=5)
+        self.assertEqual(arm.phase, "LIFT")
+
+    def test_export_and_prevent_mixed_training_data(self):
+        arm, result = self.collect()
+        ep = arm.record.finish(result)
+        with tempfile.TemporaryDirectory() as d:
+            stage, root = Path(d) / "stage.npy", Path(d) / "lerobot"
+            save_stage(stage, [ep], 30)
+            api = Mock()
+            api.create.return_value = Mock()
+            def create(**kwargs):
+                kwargs["root"].mkdir()
+                return api.create.return_value
+            api.create.side_effect = create
+            with patch.dict(sys.modules, {"lerobot.datasets.lerobot_dataset": NS(LeRobotDataset=api)}):
+                export([stage], root, "test/p0")
+                frame = api.create.return_value.add_frame.call_args.args[0]
+                self.assertEqual(frame["action"].shape, (8,))
+                self.assertIn("lift", frame["task"])
+                old = dict(ep, metadata=dict(ep["metadata"]))
+                del old["metadata"]["skill"], old["metadata"]["p0"]
+                save_stage(stage, [ep, old], 30)
+                with self.assertRaisesRegex(ValueError, "Mixed recovery"):
+                    export([stage], Path(d) / "mixed", "test/mixed")
+
+    def test_collision_before_recording(self):
+        self.sim.blocked = True
+        arm, result = self.collect()
+        self.assertIsNone(arm.record)
+        self.assertFalse(result["recovery_success"])
+
+    def test_empty_grasp_rejected(self):
+        self.sim.empty = True
+        _, result = self.collect()
+        self.assertEqual(result["failure_reason"], "grasp_failed")
+
+    def rollout(self, left=True):
+        from arbim.geometry_flow.decision import ManualNLLStop
+        base = NS(policy=NS(n_action_steps=8, n_obs_steps=2,
+                            parameters=lambda: iter([NS(device="cpu")])),
+                  spec=dict(state_key=STATE, camera_keys=CAMERAS, action_dim=16), deterministic=True)
+        tensor = Mock()
+        tensor.detach.return_value.cpu.return_value.numpy.return_value = np.tile(
+            np.r_[np.zeros(7), 1., HOLD], (8, 1))
+        inference = NS(prepare_observation=Mock(), predict=lambda *a, **k: {"action": [tensor]})
+        modules = {"arbim.policy.inference_rl100_dp2d": inference,
+                   "arbim.rollout.monitoring.observation": NS(monitor_observation=Mock())}
+        monitor = Mock(last_sample=None)
+        monitor.needs_observation.side_effect = lambda step: step == 3
+        monitor.observe.return_value = dict(ready=True, left_nll=1100 if left else 0, right_nll=700)
+        self.model = Mock()
+        chunk = np.zeros((4, 8))
+        chunk[:, 2] = .02
+        self.model.chunk.side_effect = [chunk, chunk, chunk + [0, 0, .04, 0, 0, 0, 0, 0]]
+        self.trace = {}
+        display = Mock()
+        def metric(*args):
+            return {"left_grasped": self.sim.grasped(),
+                    "object_position": self.sim.object_pose()[0].tolist()}
+        with patch.dict(sys.modules, modules), patch.object(evaluate, "Scene", return_value=self.sim), \
+                patch.object(evaluate, "snapshot", metric), patch.object(evaluate.time, "sleep") as pause:
+            sys.modules.pop("arbim.rollout.monitored", None)
+            result = evaluate.evaluate_episode(self.sim, base, {"recovery_left": self.model},
+                monitor, ManualNLLStop(1000, 600), self.cfg, 42, display=display, trace=self.trace)
+            pause.assert_called_once_with(5.)
+        self.assertEqual(result["base"]["ood_step"], 3)
+        self.assertEqual(result["base"]["stop_step"], 8)
+        self.assertEqual(result["steps"], result["return"])
+        self.assertEqual(display.frame.call_count + display.p0_frame.call_count, result["steps"] + 1)
+        return result
+
+    def test_eval_handover(self):
+        item = self.rollout()["recoveries"][0]
+        self.assertTrue(item["verified_lift"])
+        self.assertEqual(item["completion"], "gate_complete")
+        self.assertEqual(item["policy_start_step"], 8 + item["handover_steps"])
+        self.assertEqual(self.trace["recovery_chunks"][0]["step"], item["policy_start_step"])
+        np.testing.assert_allclose(self.model.reset.call_args.args[0][STATE][:8], Q0 + [1.])
+
+    def test_eval_empty_lift_separate_from_gate(self):
+        self.sim.empty = True
+        item = self.rollout()["recoveries"][0]
+        self.assertEqual(item["completion"], "gate_complete")
+        self.assertFalse(item["verified_lift"])
+
+    def test_eval_blocked(self):
+        self.sim.blocked = True
+        self.assertEqual(self.rollout()["reason"], "handover_failed")
+        self.model.reset.assert_not_called()
+
+    def test_budget(self):
+        self.cfg["rollout"]["max_env_steps"] = 10
+        self.assertEqual(self.rollout()["reason"], "episode_budget")
+        self.model.reset.assert_not_called()
+
+    def test_right_only(self):
+        self.assertEqual(self.rollout(left=False)["reason"], "ood_unrouted")
+        self.model.reset.assert_not_called()
+
+
+    def test_legacy_does_not_move_to_p0(self):
+        del self.cfg["recovery"]
+        self.cfg["routing"]["completion"] = {"mode": "fixed_steps", "fixed_steps": 2}
+        attempt = self.rollout()["recoveries"][0]
+        self.assertEqual(attempt["recovery_steps"], 2)
+        self.assertNotIn("p0_state", attempt)
+        self.assertEqual(self.trace["recovery_chunks"][0]["step"], 8)

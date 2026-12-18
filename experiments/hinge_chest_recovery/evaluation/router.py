@@ -83,3 +83,24 @@ class Completion:
                      and q[7] <= self.config["closed_gripper_max"])
         self.stable = self.stable + 1 if good and self.steps >= self.config["min_steps"] else 0
         return self.stable >= self.config["stable_steps"]
+
+
+@dataclass
+class LiftCompletion:
+    """Proprioceptive stop only. Object contact/lift are reported separately."""
+    config: dict
+    scene: object
+    steps: int = 0
+    stable: int = 0
+    low_z: float | None = None
+
+    def update(self, state):
+        self.steps += 1
+        if not np.asarray(state)[7] <= self.config["closed_gripper_max"]:
+            self.low_z, self.stable = None, 0
+            return False
+        z = float(self.scene.tcp().translation()[2])
+        self.low_z = z if self.low_z is None else min(self.low_z, z)
+        lifted = z - self.low_z >= self.config["lift_m"]
+        self.stable = self.stable + 1 if lifted and self.steps >= self.config["min_steps"] else 0
+        return self.stable >= self.config["stable_steps"]
