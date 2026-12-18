@@ -120,7 +120,8 @@ class Oracle:
                 raise RecoveryFailure(str(exc)) from exc
         for a in path:
             obs, reward, terminated, truncated, info = self.adapter.step(a)
-            self.record.append(a, obs, reward, terminated, truncated, info)
+            if self.record is not None:
+                self.record.append(a, obs, reward, terminated, truncated, info)
             self.obs, self.target = obs, a.copy()
             self.steps += 1
             if self.on_step is not None:

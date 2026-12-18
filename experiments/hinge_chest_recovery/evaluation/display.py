@@ -7,6 +7,7 @@ class EvaluationDisplay:
         self.recording = recording
         self.overlay = overlay
         self.episode = episode
+        self.p0_active = False
 
     def publish(self, step):
         if self.overlay is None:
@@ -27,6 +28,20 @@ class EvaluationDisplay:
     def frame(self, raw, step, stage):
         self.recording.on_frame(raw, step, stage)
 
+    def p0_frame(self, raw, step, stage, phase, arms):
+        """Keep mature recording and NLL history. Show current wrists while Flow is paused."""
+        import numpy as np
+        from arbim.rollout.monitoring.visualization import _fit, _label
+        self.frame(raw, step, stage)
+        self.p0_active = True
+        panel = np.full((346, 1040, 3), 28, dtype=np.uint8)
+        for x, side in ((0, "left"), (520, "right")):
+            image = raw["frames"][side + "_wrist"]["rgb"]["data"]
+            panel[32:332, x:x+520] = _fit(np.asarray(image), 520, 300)
+            _label(panel, f"{side.upper()} wrist RGB | step {step} | Flow paused", x+10, 20)
+        self.recording.panel = panel
+        self.status(phase, step, arms)
+
     def sample(self, step, score, sample, stage, ms, *, chunk=None):
         # Detector steps restart at zero after recovery; recordings use the
         # absolute environment step. Do not mutate the detector's sample.
@@ -40,7 +55,7 @@ class EvaluationDisplay:
         self.recording.set_status(status, arms)
         # During recovery there are no fresh Flow samples; refresh the step
         # label periodically while keeping the last actual NLL sample visible.
-        if changed or step == 0 or (status == "RECOVERY" and step % 16 == 0):
+        if self.p0_active or changed or step == 0 or (status == "RECOVERY" and step % 16 == 0):
             self.publish(step)
 
     def restart(self, step):

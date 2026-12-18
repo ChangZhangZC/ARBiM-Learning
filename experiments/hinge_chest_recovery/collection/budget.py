@@ -42,12 +42,13 @@ def stop_for_budget(stats):
     return None
 
 
-def progress_line(stats):
+def progress_line(stats, *, direct=False):
     target = stats["target_success"]
     count = str(stats["saved_successful"]) if target is None else f"{stats['saved_successful']}/{target}"
     rate = stats["recovery_success_rate"]
     rate_text = "N/A" if rate is None else f"{rate:.2%}"
+    trigger = "Reset" if direct else f"Left OOD: {stats['left_ood_episodes']}"
     return (f"[COLLECTION] Attempt: {stats['attempts_completed']}/{stats['max_env_episodes']} | "
-            f"Left OOD: {stats['left_ood_episodes']} | Recovery failed: {stats['recovery_failures']} | "
+            f"{trigger} | Recovery failed: {stats['recovery_failures']} | "
             f"Successful data: {count} | Saved total: {stats['saved_episodes']} | "
             f"Recovery success rate: {rate_text}")

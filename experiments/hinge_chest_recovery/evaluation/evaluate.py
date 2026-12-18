@@ -8,7 +8,10 @@ from contextlib import nullcontext
 from pathlib import Path
 import numpy as np
 import yaml
-from .router import route_for, compose, Completion, SLICES
+from .router import route_for, compose, Completion, LiftCompletion, SLICES
+from ..collection.p0 import P0Motion, resolve_p0
+from ..collection.oracle import RecoveryFailure
+from ..collection.privileged import Scene
 from .policies import load
 from .metrics import snapshot
 
@@ -41,6 +44,7 @@ class TakeoverAdapter:
         # Forward the original action unchanged: the native adapter owns clipping.
         sent = np.asarray(action, np.float32).copy()
         obs, reward, terminated, truncated, info = self.adapter.step(action)
+        self.last_reward = float(reward)
         self.last_action = sent
         self.observation, self.info = obs, info
         self.step_count += 1
@@ -158,20 +162,62 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
     hold = boundary.last_action.copy()
     hold[[7, 15]] = np.clip(hold[[7, 15]], 0., 1.)
     selected = {side: name for side, name in route.items() if name not in ("hold", "base")}
+    attempt = {"ood_step": pending.env_step, "start_step": step, "arms": list(pending.arms),
+               "route": route, "stop_state": np.asarray(obs[state_key]).tolist(),
+               "last_base_action": hold.tolist(), "completion": None, "end_step": None}
+    attempts.append(attempt)
+    fixed = cfg.get("recovery", {}).get("anchor", {}).get("mode") == "fixed_p0"
+    returning = fixed and cfg["recovery"].get("return_to_p0", False)
+    if fixed:
+        recovery = cfg["recovery"]
+        scene = Scene(boundary, recovery)
+        remaining = rc["max_env_steps"] - step
+        limits = dict(recovery, max_recovery_steps=min(remaining, recovery["max_recovery_steps"]))
+
+        def on_handover(k, info):
+            nonlocal step, total_reward, native_success, success
+            step = boundary.step_count
+            boundary.trace[-1]["phase"] = motion.phase
+            total_reward += boundary.last_reward
+            native_success |= bool(info.get("success", False))
+            success = native_success
+            if display is not None:
+                display.p0_frame(boundary.last_raw_observation, step, info.get("stage"),
+                                 motion.phase, pending.arms)
+
+        motion = P0Motion(boundary, scene, limits, obs, hold, None, on_step=on_handover)
+        try:
+            obs = motion.approach()
+        except RecoveryFailure as exc:
+            result = "handover_failed"
+            if str(exc) == "native_terminal":
+                result = "success" if native_success else "native_terminal"
+            elif str(exc) == "recovery_step_limit" and remaining <= recovery["max_recovery_steps"]:
+                result = "episode_budget"
+            attempt.update(completion=result, failure_reason=str(exc), failure_phase=motion.phase,
+                           end_step=step, handover_steps=motion.steps, recovery_steps=0)
+            print(f"[P0 STOP] {attempt}", flush=True)
+            return summary()
+        attempt.update(handover_steps=motion.steps, policy_start_step=step,
+                       p0_state=np.asarray(obs[state_key]).tolist())
+        if step >= rc["max_env_steps"]:
+            result = "episode_budget"
+            attempt.update(completion=result, end_step=step, recovery_steps=0)
+            return summary()
+
     anchors = {side: np.asarray(obs[state_key])[SLICES[side]][:7].copy() for side in selected}
+    if returning:
+        anchors["left"] = np.asarray(recovery["anchor"]["resolved"]["joints_rad"], float)
+    attempt["anchor"] = {k: v.tolist() for k, v in anchors.items()}
     sources = tuple(dict.fromkeys(selected.values()))
     for name in sources:
         learned[name].reset(obs)
     if "base" in route.values():
         base.reset(obs)
-    gate = Completion(anchors, routing["completion"])
-    attempt = {"ood_step": pending.env_step, "start_step": step, "arms": list(pending.arms),
-               "route": route, "anchor": {k: v.tolist() for k, v in anchors.items()},
-               "stop_state": np.asarray(obs[state_key]).tolist(), "last_base_action": hold.tolist(),
-               "completion": None, "end_step": None}
+    gate = (LiftCompletion(routing["completion"], scene) if fixed and not returning
+            else Completion(anchors, routing["completion"]))
     if routing["oracle_metrics"]:
         attempt["oracle_start"] = snapshot(boundary.env, routing)
-    attempts.append(attempt)
     print(f"[ROUTE] step={step} {route}", flush=True)
     if display is not None:
         display.status("RECOVERY", step, pending.arms)
@@ -200,8 +246,12 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
             native_success = native_success or bool(info.get("success", False))
             success = native_success
             if display is not None:
-                display.frame(boundary.last_raw_observation, step, info.get("stage"))
-                display.status("RECOVERY", step, pending.arms)
+                if fixed:
+                    display.p0_frame(boundary.last_raw_observation, step, info.get("stage"),
+                                     "RECOVERY", pending.arms)
+                else:
+                    display.frame(boundary.last_raw_observation, step, info.get("stage"))
+                    display.status("RECOVERY", step, pending.arms)
             for name in sources:
                 learned[name].observe(obs)
             if "base" in route.values():
@@ -225,6 +275,13 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
     if routing["oracle_metrics"]:
         attempt["oracle_end"] = snapshot(boundary.env, routing)
         attempt["oracle_grasp_held"] = all(attempt["oracle_end"][s+"_grasped"] for s in anchors)
+        if fixed:
+            dz = attempt["oracle_end"]["object_position"][2] - attempt["oracle_start"]["object_position"][2]
+            attempt["object_lift_m"] = dz
+            attempt["verified_lift"] = (attempt["oracle_grasp_held"]
+                                        and dz >= recovery["grasp"]["min_lift_height"])
+            if returning:
+                attempt["verified_return"] = completion == "gate_complete" and attempt["verified_lift"]
     result = {"gate_complete": "recovery_only", "timeout": "recovery_timeout",
               "episode_budget": "episode_budget", "native_terminal": "native_terminal"}[completion]
     if native_success and completion == "native_terminal":
@@ -265,7 +322,25 @@ def main():
     if type(routing.get("resume_base_policy", False)) is not bool or routing.get("resume_base_policy", False):
         p.error("Single-takeover diagnostic requires routing.resume_base_policy: false")
     completion = routing["completion"]
-    if completion["mode"] not in ("anchor", "fixed_steps") or any(
+    p0 = resolve_p0(cfg)
+    if p0:
+        if cfg["recovery"].get("return_to_p0", False):
+            if (completion["mode"] != "anchor"
+                    or not 0 < completion["return_joint_tol"] < completion["departure_joint_tol"]):
+                p.error("P0 return requires anchor completion and valid joint tolerances")
+        elif (completion["mode"] != "lift"
+              or not 0 < completion["lift_m"] <= cfg["recovery"]["grasp"]["lift_height"]):
+            p.error("Lift-only P0 requires lift completion")
+        if (routing["right_enabled"]
+                or routing["routes"]["right_ood"] != "abort"
+                or any(routing["routes"][k] != {"left": "recovery_left", "right": "hold"}
+                       for k in ("left_ood", "both_ood"))
+                or not 0 <= completion["closed_gripper_max"] < 1
+                or min(completion["min_steps"], completion["stable_steps"]) < 1):
+            p.error("Fixed P0 requires left-only recovery, right hold and valid completion settings")
+        if routing["enabled"] and not routing["policies"]["recovery_left"]["checkpoint_path"]:
+            p.error("Supply the newly trained P0 model with --left-checkpoint")
+    elif completion["mode"] not in ("anchor", "fixed_steps") or any(
         completion[k] < 1 for k in ("min_steps","stable_steps","fixed_steps")
     ) or not 0 < completion["return_joint_tol"] < completion["departure_joint_tol"]:
         p.error("Invalid recovery completion settings")
@@ -340,7 +415,14 @@ def main():
         finally:
             env.close()
             attempts = [r for item in results for r in item["recoveries"]]
-            (out/"summary.json").write_text(json.dumps({"episodes":results,
+            extra = {}
+            if p0:
+                extra["p0_handover_completions"] = sum("policy_start_step" in x for x in attempts)
+                if routing["oracle_metrics"]:
+                    if cfg["recovery"].get("return_to_p0", False):
+                        extra["verified_returns"] = sum(x.get("verified_return", False) for x in attempts)
+                    extra["verified_lifts"] = sum(x.get("verified_lift", False) for x in attempts)
+            (out/"summary.json").write_text(json.dumps({"episodes":results, **extra,
                 "completed_episodes":len(results),
                 "task_successes":sum(x["success"] for x in results),
                 "recovery_attempts":len(attempts),
