@@ -19,6 +19,12 @@ from ..collection.video import EpisodeVideo
 from ..training.dataset import STATE, CAMERAS, NAMES
 
 
+def policy_settings(settings):
+    """Allow a checkpoint-only policy block and retain explicit overrides."""
+    return {"device": "cuda:0", "weights": "raw", "deterministic": True,
+            "n_action_steps": None, "num_inference_steps": None, **settings}
+
+
 def adapter_spec(spec, frequency):
     """The simulator emits three cameras and both arms. PolicyRunner selects two and one."""
     if (spec["state_key"] != "observation.state_left" or spec["state_dim"] != 8
@@ -93,6 +99,10 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     cfg = yaml.safe_load(args.config.read_text())
+    if not isinstance(cfg.get("policy"), dict) or not cfg["policy"].get("checkpoint_path"):
+        parser.error(f"Set policy.checkpoint_path in {args.config}")
+    cfg["policy"] = policy_settings(cfg["policy"])
+    print(f"[CONFIG] {args.config.resolve()} device={cfg['policy']['device']}", flush=True)
     env_cfg, policy, rc, output = (cfg[k] for k in ("env", "policy", "rollout", "output"))
     if args.episodes is not None:
         rc["num_episodes"] = args.episodes

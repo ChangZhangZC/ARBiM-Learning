@@ -73,3 +73,12 @@ class RecoveryOnly(unittest.TestCase):
         result = self.rollout()
         self.assertEqual(result["policy_steps"], 7)
         self.assertEqual(result["reason"], "timeout")
+
+    def test_checkpoint_only_policy(self):
+        policy = self.cfg["policy"]
+        self.assertEqual(standalone.policy_settings({"checkpoint_path": policy["checkpoint_path"]}), policy)
+
+    def test_explicit_overrides(self):
+        values = dict(checkpoint_path="last.ckpt", device="cuda:1", weights="ema",
+                      n_action_steps=2, num_inference_steps=6, deterministic=False)
+        self.assertEqual(standalone.policy_settings(values), values)
