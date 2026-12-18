@@ -116,8 +116,9 @@ class P0Motion(Oracle):
             self.approach()
             returning = self.cfg.get("return_to_p0", False)
             start = self.scene.object_pose()
+            source = "reset" if metadata.get("trigger") == "reset" else "ood"
             self.record = Episode(self.obs, {**metadata, "anchor_left_joints": self.q(),
-                "ood_left_joints": self.anchor.copy(), "object_pose_ood": metadata["object_pose_start"],
+                f"{source}_left_joints": self.anchor.copy(), f"object_pose_{source}": metadata["object_pose_start"],
                 "object_pose_start": start, "handover_steps": self.steps,
                 "p0": self.cfg["anchor"]["resolved"], "skill": "p0_grasp_return" if returning else "p0_grasp_lift"})
             self.selected_grasp = {"mode": "fixed_p0", "rotation": self.rotation.tolist()}

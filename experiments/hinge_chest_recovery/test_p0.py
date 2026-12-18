@@ -274,3 +274,51 @@ class TestP0(unittest.TestCase):
         self.assertEqual(attempt["recovery_steps"], 2)
         self.assertNotIn("p0_state", attempt)
         self.assertEqual(self.trace["recovery_chunks"][0]["step"], 8)
+
+    def test_reset_collection_cli(self):
+        import json
+        from .collection import collect, privileged
+        for k in ("policy", "da3", "geometry_flow", "inference", "routing"):
+            del self.cfg[k]
+        self.rec["dataset"]["rgb_size"] = [2, 2]
+        self.sim.close = Mock()
+        env_api = NS(create_duobench_env=lambda ec: self.sim, RCS_NAMES=tuple(range(16)),
+                     DuoBenchAdapter=lambda env, *a, **kw: env)
+        with tempfile.TemporaryDirectory() as d:
+            path, out = Path(d) / "config.yaml", Path(d) / "out"
+            pose = Path(d) / "p0.yaml"
+            pose.write_text(yaml.safe_dump({"p0": self.rec["anchor"]["resolved"]}))
+            self.rec["anchor"]["path"] = str(pose)
+            path.write_text(yaml.safe_dump(self.cfg))
+            argv = ["collect", "--config", str(path), "--output", str(out),
+                    "--episodes", "4", "--target-success", "2"]
+            with patch.dict(sys.modules, {"arbim.envs.duobench": env_api,
+                                         "arbim.geometry_flow.detector": None}), \
+                    patch.object(privileged, "Scene", return_value=self.sim), \
+                    patch.object(sys, "argv", argv), patch.object(collect, "run") as base:
+                collect.main()
+                base.assert_not_called()
+            self.sim.close.assert_called_once()
+            summary = json.loads((out / "summary.json").read_text())
+            self.assertEqual(summary["left_ood_episodes"], 0)
+            self.assertEqual(summary["saved_successful"], 2)
+            self.assertEqual(summary["attempts_completed"], 2)
+            for i in range(2):
+                data = np.load(out / "staging" / f"episode_{i:06d}.npy", allow_pickle=True).item()
+                ep = data["episodes"][0]
+                validate_episode(ep)
+                self.assertEqual(ep["metadata"]["seed"], 42 + i)
+                self.assertEqual(ep["metadata"]["trigger"], "reset")
+                self.assertNotIn("ood_left_joints", ep["metadata"])
+                np.testing.assert_allclose(ep["observations"][STATE][0, :8], Q0 + [1.])
+                np.testing.assert_allclose(ep["observations"][STATE][-1, :8], Q0 + [0.])
+
+    def test_auto_resolution_metadata(self):
+        from .collection.collect import reset_spec
+        spec = {"camera_shapes": {k: (3, 72, 128) for k in CAMERAS}}
+        torch = Mock()
+        torch.load.return_value = {"contract": {"dataset_spec": spec}}
+        with patch.dict(sys.modules, {"torch": torch}):
+            self.assertEqual(reset_spec(self.cfg), spec)
+        torch.load.assert_called_once_with(self.cfg["policy"]["checkpoint_path"],
+                                           map_location="meta", weights_only=True)

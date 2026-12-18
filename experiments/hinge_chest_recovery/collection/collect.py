@@ -14,6 +14,25 @@ from .rollout import run
 from .budget import resolve_target, collection_stats, stop_for_budget, progress_line
 
 
+def reset_spec(cfg):
+    """Match eval RGB shapes without constructing a policy or reading tensor data."""
+    size = cfg["recovery"]["dataset"].get("rgb_size", "auto")
+    if size == "auto":
+        import torch
+        path = cfg["policy"]["checkpoint_path"]
+        payload = torch.load(path, map_location="meta", weights_only=True)
+        return payload["contract"]["dataset_spec"]
+    if not isinstance(size, list) or len(size) != 2 or any(type(v) is not int or v < 1 for v in size):
+        raise ValueError("dataset.rgb_size must be auto or [width, height]")
+    from arbim.envs.duobench import RCS_NAMES
+    cameras = cfg["env"]["camera_map"]
+    width, height = size
+    return dict(state_key="observation.state", state_dim=16, action_dim=16,
+                state_shape=(16,), action_shape=(16,), state_names=RCS_NAMES,
+                action_names=RCS_NAMES, camera_keys=list(cameras),
+                camera_shapes={k: (3, height, width) for k in cameras})
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", default="experiments/hinge_chest_recovery/collection/config.yaml")
@@ -22,10 +41,12 @@ def main():
     p.add_argument("--output")
     args = p.parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text())
-    ec, pc, rc, fc, ic, recovery = (cfg[k] for k in
-        ("env", "policy", "rollout", "geometry_flow", "inference", "recovery"))
-    if ic["left_nll_threshold"] is None or not ic["stop_on_ood"]:
-        p.error("Set a validated left_nll_threshold and stop_on_ood: true")
+    ec, rc, recovery = cfg["env"], cfg["rollout"], cfg["recovery"]
+    direct = recovery["trigger"] == {"mode": "reset"}
+    if not direct:
+        pc, fc, ic = cfg["policy"], cfg["geometry_flow"], cfg["inference"]
+        if ic["left_nll_threshold"] is None or not ic["stop_on_ood"]:
+            p.error("Set a validated left_nll_threshold and stop_on_ood: true")
     n = rc["num_episodes"] if args.episodes is None else args.episodes
     if n < 1:
         p.error("episodes must be positive")
@@ -39,9 +60,11 @@ def main():
         print(f"[COLLECTION] Warning: target {target} exceeds the maximum {n} episodes; target cannot be reached in this run", flush=True)
     if recovery["resume_base_policy"] or recovery["max_attempts"] != 1:
         p.error("V1 supports one attempt and no resumption")
-    if recovery["trigger"] != {"arm": "left", "stop_mode": "immediate", "include_both_arms_ood": True}:
+    if not direct and recovery["trigger"] != {"arm": "left", "stop_mode": "immediate", "include_both_arms_ood": True}:
         p.error("V1 requires immediate left-inclusive OOD trigger")
     p0 = resolve_p0(cfg)
+    if direct and (not p0 or not recovery.get("return_to_p0")):
+        p.error("Reset collection requires fixed_p0 and return_to_p0: true")
     if (not p0 and recovery["anchor"] != {"mode": "current_joint_position", "keep_gripper_closed": True}) or recovery["right_arm"]["mode"] != "hold_last_action":
         p.error("Unsupported anchor or right-arm mode")
     if recovery["dataset"]["format"] != "npy":
@@ -60,36 +83,40 @@ def main():
     if not ec["async_control"]:
         print("[CONTROL] Warning: synchronous control waits for convergence; "
               "physical time per action may vary from the fixed-rate Eval", flush=True)
-    from arbim.rollout.eval_geometry_flow import configure_recording_gl
-    configure_recording_gl(False)
-    # Keep the native simulator GUI/backend unchanged. Encoding uses existing RGB frames.
-    cfg["output"]["live_view"] = False
-    cfg["output"]["record_video"] = False
     from arbim.envs.duobench import DuoBenchAdapter, create_duobench_env
-    from arbim.policy.inference_rl100_dp2d import (
-        load_inference_policy, seed_inference, prepare_observation, predict)
-    from arbim.geometry_flow.detector import GeometryMonitor
-    from arbim.geometry_flow.decision import ManualNLLStop, OODEvent
-    from arbim.rollout.monitoring.observation import monitor_observation, validate_monitor
     from .privileged import Scene
     from .oracle import Oracle
     from .video import EpisodeVideo
-    # Match the original Eval initialization order.
-    decision = ManualNLLStop(ic["left_nll_threshold"], ic["right_nll_threshold"],
-                             ic.get("nll_consecutive", 1))
-    monitor = GeometryMonitor(fc["model_dir"], fc["device"], cfg["da3"]["device"],
-        capture=False, inference_stride=ic["inference_stride"])
-    policy, spec, _ = load_inference_policy(pc["checkpoint_path"], device=pc["device"],
-        weights=pc.get("weights", "raw"), n_action_steps=pc.get("n_action_steps"),
-        num_inference_steps=pc.get("num_inference_steps"))
-    validate_monitor(monitor, spec, ec)
-    print(f"[FLOW] checkpoint={monitor.checkpoint_mode} temporal={monitor.contract['temporal']} "
-          f"inference_stride={monitor.history.inference_stride}", flush=True)
-    print(f"[OOD] limits={decision.limits} consecutive={decision.consecutive} "
-          "stop_on_ood=True left-inclusive immediate takeover", flush=True)
-    print(f"[BASE] checkpoint={pc['checkpoint_path']} model_dir={fc['model_dir']} "
-          f"seed={rc.get('seed')} execute_steps={rc['execute_steps']} "
-          f"deterministic={pc.get('deterministic', True)}", flush=True)
+    if direct:
+        spec = reset_spec(cfg)
+        print(f"[RESET] Direct P0 collection, RGB CHW={spec['camera_shapes']}", flush=True)
+    else:
+        from arbim.rollout.eval_geometry_flow import configure_recording_gl
+        configure_recording_gl(False)
+        # Keep the native simulator GUI/backend unchanged. Encoding uses existing RGB frames.
+        cfg["output"]["live_view"] = False
+        cfg["output"]["record_video"] = False
+        from arbim.policy.inference_rl100_dp2d import (
+            load_inference_policy, seed_inference, prepare_observation, predict)
+        from arbim.geometry_flow.detector import GeometryMonitor
+        from arbim.geometry_flow.decision import ManualNLLStop, OODEvent
+        from arbim.rollout.monitoring.observation import monitor_observation, validate_monitor
+        # Match the original Eval initialization order.
+        decision = ManualNLLStop(ic["left_nll_threshold"], ic["right_nll_threshold"],
+                                 ic.get("nll_consecutive", 1))
+        monitor = GeometryMonitor(fc["model_dir"], fc["device"], cfg["da3"]["device"],
+            capture=False, inference_stride=ic["inference_stride"])
+        policy, spec, _ = load_inference_policy(pc["checkpoint_path"], device=pc["device"],
+            weights=pc.get("weights", "raw"), n_action_steps=pc.get("n_action_steps"),
+            num_inference_steps=pc.get("num_inference_steps"))
+        validate_monitor(monitor, spec, ec)
+        print(f"[FLOW] checkpoint={monitor.checkpoint_mode} temporal={monitor.contract['temporal']} "
+              f"inference_stride={monitor.history.inference_stride}", flush=True)
+        print(f"[OOD] limits={decision.limits} consecutive={decision.consecutive} "
+              "stop_on_ood=True left-inclusive immediate takeover", flush=True)
+        print(f"[BASE] checkpoint={pc['checkpoint_path']} model_dir={fc['model_dir']} "
+              f"seed={rc.get('seed')} execute_steps={rc['execute_steps']} "
+              f"deterministic={pc.get('deterministic', True)}", flush=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     out = Path(args.output or (Path(recovery["output"]["directory"]) /
                               recovery["output"]["run_name"].replace("{timestep}", timestamp)))
@@ -110,8 +137,9 @@ def main():
 
     persist_summary("running")
     stop_reason = "max_env_episodes_reached"
-    print(progress_line(collection_stats(results, episodes, n, target)), flush=True)
-    seed_inference(rc.get("seed"))
+    print(progress_line(collection_stats(results, episodes, n, target), direct=direct), flush=True)
+    if not direct:
+        seed_inference(rc.get("seed"))
     env = create_duobench_env(ec)
     adapter = None
     try:
@@ -151,31 +179,39 @@ def main():
 
         for ep in range(n):
             seed = None if rc.get("seed") is None else rc["seed"]+ep
-            monitor.reset()
-            decision.reset()
+            if not direct:
+                monitor.reset()
+                decision.reset()
             latest_score = None
             path = out / "videos" / f"episode_{ep:06d}.mp4"
-            with (EpisodeVideo(path, ec["frequency"]) if record_video else nullcontext()) as video:
+            with (EpisodeVideo(path, ec["frequency"], direct=direct) if record_video else nullcontext()) as video:
                 def base_frame(step, info, event):
                     phase = "OOD STOP: " + ",".join(event.arms) if event is not None else "BASE POLICY"
                     video.frame(adapter.last_raw_observation, step, info.get("stage", "?"), phase, latest_score)
 
-                ctx = run(adapter, policy, spec, cfg, seed, detect, predict_chunk,
-                          on_frame=base_frame if video else None)
+                if direct:
+                    obs, info = adapter.reset(seed=seed)
+                    last = np.asarray(obs[spec["state_key"]], np.float32).copy()
+                    ctx = {"reason": "reset", "step": 0, "observation": obs, "last_action": last}
+                    if video:
+                        video.frame(adapter.last_raw_observation, 0, info.get("stage", "?"), "RESET")
+                else:
+                    ctx = run(adapter, policy, spec, cfg, seed, detect, predict_chunk,
+                              on_frame=base_frame if video else None)
                 status = {"episode_index": ep, "reason": ctx["reason"], "step": ctx["step"], "saved": False}
                 if ctx["reason"] == "ood":
                     status["ood_arms"] = list(ctx["event"].arms)
-                if ctx["reason"] == "ood" and "left" in ctx["event"].arms and ctx["last_action"] is not None:
-                    event = ctx["event"]
-                    print(f"[RECOVERY] takeover step={ctx['step']} arms={event.arms}", flush=True)
-                    status["ood_arms"] = list(event.arms)
+                if direct or ("left" in status.get("ood_arms", ()) and ctx["last_action"] is not None):
                     obs, last = ctx["observation"], ctx["last_action"]
                     scene = Scene(adapter, recovery)
-                    metadata = {"episode_index": ep, "seed": seed,
-                        "detection_step": event.env_step, "stop_step": ctx["step"],
-                        "ood_arms": list(event.arms), "left_nll": float(event.left_nll),
-                        "right_nll": float(event.right_nll), "anchor_left_joints": obs[spec["state_key"]][:7].copy(),
-                        "right_hold_action": last[8:].copy(), "object_pose_start": scene.object_pose()}
+                    metadata = {"episode_index": ep, "seed": seed, "trigger": ctx["reason"],
+                                "anchor_left_joints": obs[spec["state_key"]][:7].copy(),
+                                "right_hold_action": last[8:].copy(), "object_pose_start": scene.object_pose()}
+                    if not direct:
+                        event = ctx["event"]
+                        metadata.update(detection_step=event.env_step, stop_step=ctx["step"],
+                                        ood_arms=list(event.arms), left_nll=float(event.left_nll),
+                                        right_nll=float(event.right_nll))
                     motion = P0Motion if p0 else Oracle
                     record = None if p0 else Episode(obs, metadata)
                     oracle = motion(adapter, scene, recovery, obs, last, record,
@@ -203,7 +239,7 @@ def main():
                 results.append(status)
                 print(f"[RECOVERY] {status}", flush=True)
             stats = collection_stats(results, episodes, n, target)
-            print(progress_line(stats), flush=True)
+            print(progress_line(stats, direct=direct), flush=True)
             persist_summary("running")
             reason = stop_for_budget(stats)
             if reason is not None:
@@ -224,7 +260,7 @@ def main():
             print(f"[SAVE] episodes={len(episodes)} directory={store.directory}", flush=True)
             stats = collection_stats(results, episodes, n, target)
             print(f"[COLLECTION END] reason={stop_reason}", flush=True)
-            print(progress_line(stats), flush=True)
+            print(progress_line(stats, direct=direct), flush=True)
         finally:
             env.close()
     print(f"[OUTPUT] {out}", flush=True)

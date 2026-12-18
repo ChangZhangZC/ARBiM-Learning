@@ -6,7 +6,8 @@ import numpy as np
 class EpisodeVideo:
     WIDTH, HEIGHT = 960, 544
 
-    def __init__(self, path, fps):
+    def __init__(self, path, fps, *, direct=False):
+        self.direct = direct
         import cv2
         self.cv2 = cv2
         self.path = Path(path)
@@ -42,7 +43,7 @@ class EpisodeVideo:
             (60, 80, 255) if phase.startswith("OOD") else (220, 220, 220))
         _label(canvas, f"{phase} | env step {step} | stage {stage}", 12, 21, color)
         if nll is None:
-            label = "NLL: waiting for detector sample"
+            label = "Reset to P0 | detector off" if self.direct else "NLL: waiting for detector sample"
         else:
             sample_step, left, right = nll
             def fmt(v):
