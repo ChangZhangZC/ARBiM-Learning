@@ -1,5 +1,6 @@
 """Fixed left-arm handover shared by demonstration collection and policy eval."""
 import math
+import time
 from pathlib import Path
 
 import numpy as np
@@ -109,9 +110,25 @@ class P0Motion(Oracle):
                 or rot > math.radians(self.motion["ik_rotation_tol_deg"])):
             raise RecoveryFailure(f"p0_pose_error:{pos:.5f}m/{math.degrees(rot):.2f}deg")
 
+    def inspect_stage(self, label, start_z, failure=None):
+        distance, angle = pose_error(self.scene.tcp(), self.p0_goal)
+        dz = float(self.scene.object_pose()[0][2] - start_z)
+        item = dict(phase=self.phase, step=self.steps, contact=bool(self.scene.grasped()),
+                    gripper=float(self.obs["observation.state"][7]), lift_m=dz,
+                    p0_error_m=distance, p0_angle_deg=math.degrees(angle), failure=failure)
+        self.checkpoints[label] = item
+        print(f"[{label}] phase={self.phase} contact={item['contact']} gripper={item['gripper']:.1f} "
+              f"object_dz={dz*1000:.1f}mm P0_error={distance*1000:.1f}mm "
+              f"reason={failure or '-'}", flush=True)
+        pause = self.cfg.get("output", {}).get("pause_seconds", 0.)
+        if pause:
+            time.sleep(pause)
+
     def collect(self, metadata):
         """Start V1 staging only at measured P0. Drop every incomplete attempt."""
         from rcs._core.common import Pose
+        self.checkpoints = {}
+        start = self.scene.object_pose()
         try:
             self.approach()
             returning = self.cfg.get("return_to_p0", False)
@@ -132,6 +149,7 @@ class P0Motion(Oracle):
             self.hold(0., self.grasp["close_hold_steps"], True)
             if not self.scene.grasped():
                 raise RecoveryFailure("grasp_failed")
+            self.inspect_stage("CLOSE_CONTACT", start[0][2])
             self.relative = self.relative_object()
             self.carrying = True
             self.set_phase("LIFT")
@@ -142,12 +160,19 @@ class P0Motion(Oracle):
             lifted = float(end[0][2] - start[0][2])
             if not self.scene.grasped() or not np.isfinite(lifted) or lifted < self.grasp["min_lift_height"]:
                 raise RecoveryFailure("lift_failed")
+            self.inspect_stage("LIFT_OK", start[0][2])
             if returning:
                 self.return_with_object(start[0][2])
+                self.inspect_stage("RETURN_OK", start[0][2])
             failure = None
         except RecoveryFailure as exc:
             failure = str(exc)
-        return {"recovery_success": failure is None, "grasp_success": failure is None,
+            if hasattr(self, "p0_goal"):
+                self.inspect_stage("STOP", start[0][2], failure)
+            else:
+                print(f"[STOP] phase={self.phase} reason={failure}", flush=True)
+        return {"recovery_success": failure is None, "grasp_success": "LIFT_OK" in self.checkpoints,
+                "checkpoints": self.checkpoints,
                 "failure_reason": failure, "failure_phase": self.phase if failure else None,
                 "planning_attempts": [], "selected_grasp": self.selected_grasp,
                 "object_pose_end": self.scene.object_pose()}

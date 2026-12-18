@@ -100,6 +100,7 @@ class TestP0(unittest.TestCase):
         self.sim = Simulation()
         self.cfg = yaml.safe_load(Path(__file__).with_name("p0_run.yaml").read_text())
         self.rec = self.cfg["recovery"]
+        self.rec["output"].update(speed=1., pause_seconds=0.)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "p0.yaml"
             path.write_text(yaml.safe_dump({"p0": dict(task="hinge_chest", arm="left",
@@ -322,3 +323,23 @@ class TestP0(unittest.TestCase):
             self.assertEqual(reset_spec(self.cfg), spec)
         torch.load.assert_called_once_with(self.cfg["policy"]["checkpoint_path"],
                                            map_location="meta", weights_only=True)
+
+    def test_preview_no_extra_steps(self):
+        self.rec["output"]["pause_seconds"] = 2.
+        with patch("time.sleep") as sleep:
+            arm, result = self.collect()
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(list(result["checkpoints"]), ["CLOSE_CONTACT", "LIFT_OK", "RETURN_OK"])
+        self.assertAlmostEqual(result["checkpoints"]["RETURN_OK"]["p0_error_m"], 0., places=5)
+        self.assertEqual(result["checkpoints"]["RETURN_OK"]["step"], arm.steps)
+
+    def test_failed_return_retains_lift_diagnostics(self):
+        self.rec["output"]["pause_seconds"] = 2.
+        grasped = self.sim.grasped
+        self.sim.grasped = lambda: grasped() and self.sim.state[2] < .11
+        with patch("time.sleep") as sleep:
+            _, result = self.collect()
+        self.assertEqual(sleep.call_count, 3)
+        self.assertTrue(result["grasp_success"])
+        self.assertFalse(result["recovery_success"])
+        self.assertIn("STOP", result["checkpoints"])

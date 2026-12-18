@@ -39,10 +39,18 @@ def main():
     p.add_argument("--episodes", type=int, help="Maximum environment episodes")
     p.add_argument("--target-success", type=int, help="Stop after saving this many successful recoveries; overrides YAML")
     p.add_argument("--output")
+    p.add_argument("--speed", type=float, help="P0 preview speed, 0.5 for half speed, 1 for native")
+    p.add_argument("--pause-seconds", type=float, help="Wall pause at grasp, lift, return or failure")
     args = p.parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text())
     ec, rc, recovery = cfg["env"], cfg["rollout"], cfg["recovery"]
     direct = recovery["trigger"] == {"mode": "reset"}
+    preview = recovery["output"]
+    speed = args.speed if args.speed is not None else preview.get("speed", 1.)
+    pause = args.pause_seconds if args.pause_seconds is not None else preview.get("pause_seconds", 0.)
+    if not 0 < speed <= 1 or not np.isfinite(pause) or pause < 0:
+        p.error("Require 0 < speed <= 1 and finite pause-seconds >= 0")
+    preview.update(speed=speed, pause_seconds=pause)
     if not direct:
         pc, fc, ic = cfg["policy"], cfg["geometry_flow"], cfg["inference"]
         if ic["left_nll_threshold"] is None or not ic["stop_on_ood"]:
@@ -214,9 +222,23 @@ def main():
                                         right_nll=float(event.right_nll))
                     motion = P0Motion if p0 else Oracle
                     record = None if p0 else Episode(obs, metadata)
+                    # Pace the preview only. Never insert repeated training frames.
+                    period = 1. / (ec["frequency"] * speed) if p0 and speed < 1 else 0.
+                    previous = time.monotonic()
+
+                    def on_motion_step(k, info):
+                        nonlocal previous
+                        if video:
+                            video.frame(adapter.last_raw_observation, ctx["step"] + k,
+                                        info.get("stage", "?"), "RECOVERY_LEFT " + oracle.phase, latest_score)
+                        if period:
+                            delay = previous + period - time.monotonic()
+                            if delay > 0:
+                                time.sleep(delay)
+                            previous = time.monotonic()
+
                     oracle = motion(adapter, scene, recovery, obs, last, record,
-                        on_step=(lambda k, info: video.frame(adapter.last_raw_observation,
-                            ctx["step"] + k, info.get("stage", "?"), "RECOVERY_LEFT " + oracle.phase, latest_score)) if video else None)
+                                    on_step=on_motion_step if video or period else None)
                     result = oracle.collect(metadata) if p0 else oracle.recover()
                     if p0:
                         record = oracle.record
@@ -226,6 +248,8 @@ def main():
                                   failure_phase=result["failure_phase"],
                                   planning_attempts=result["planning_attempts"],
                                   selected_grasp=result["selected_grasp"])
+                    if p0:
+                        status["checkpoints"] = result["checkpoints"]
                     save = recovery["dataset"]["save_successful" if result["recovery_success"] else "save_failed"]
                     if save and not oracle.diagnostic_only and (not p0 or result["recovery_success"]):
                         store.append(record.finish(result))

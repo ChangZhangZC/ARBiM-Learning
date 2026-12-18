@@ -93,6 +93,8 @@ recovery:
   output:
     directory: outputs/recovery/hinge_chest
     run_name: p0_reset_{timestep}
+    speed: 0.5  # preview only, recorded data stays at 30 Hz
+    pause_seconds: 2.0
     record_video: false
 
 routing:
