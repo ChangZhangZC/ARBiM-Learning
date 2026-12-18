@@ -302,9 +302,10 @@ def resolve_control_mode(env_cfg):
               "physical time per action may differ from fixed-rate collection", flush=True)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--config", default="experiments/hinge_chest_recovery/evaluation/config.yaml")
+def main(*, closed_loop=None):
+    p = argparse.ArgumentParser(description=closed_loop.__doc__ if closed_loop else __doc__)
+    default = "closed_loop.yaml" if closed_loop else "config.yaml"
+    p.add_argument("--config", default=str(Path(__file__).with_name(default)))
     p.add_argument("--episodes", type=int)
     p.add_argument("--output")
     p.add_argument("--left-checkpoint")
@@ -319,8 +320,12 @@ def main():
         p.error("Positive episode/recovery budgets required")
     if routing["enabled"] and (ic["left_nll_threshold"] is None or not ic["stop_on_ood"]):
         p.error("Set validated left NLL threshold and stop_on_ood")
-    if type(routing.get("resume_base_policy", False)) is not bool or routing.get("resume_base_policy", False):
+    if closed_loop:
+        closed_loop.validate(cfg, p)
+        closed_loop.resolve_checkpoint(cfg, p)
+    elif routing.get("resume_base_policy", False) is not False:
         p.error("Single-takeover diagnostic requires routing.resume_base_policy: false")
+    runner = closed_loop.evaluate_episode if closed_loop else evaluate_episode
     completion = routing["completion"]
     p0 = resolve_p0(cfg)
     if p0:
@@ -405,7 +410,7 @@ def main():
                 try:
                     with recording_context as recording:
                         display = EvaluationDisplay(recording, overlay, ep) if recording is not None else None
-                        item = evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed,
+                        item = runner(adapter, base, learned, monitor, decision, cfg, seed,
                                                 display=display, trace=trace)
                 finally:
                     trace_dir.mkdir(exist_ok=True)
@@ -416,6 +421,9 @@ def main():
             env.close()
             attempts = [r for item in results for r in item["recoveries"]]
             extra = {}
+            if closed_loop:
+                extra["base_resumptions"] = sum(x.get("resumed", False) for x in attempts)
+                extra["rechecks"] = sum("nll_after_recovery" in x for x in attempts)
             if p0:
                 extra["p0_handover_completions"] = sum("policy_start_step" in x for x in attempts)
                 if routing["oracle_metrics"]:
