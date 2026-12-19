@@ -39,6 +39,7 @@ def main():
     p.add_argument("--episodes", type=int, help="Maximum environment episodes")
     p.add_argument("--target-success", type=int, help="Stop after saving this many successful recoveries; overrides YAML")
     p.add_argument("--output")
+    p.add_argument("--replay-right", action="store_true", help="Enable recovery.right_arm.expert_replay")
     p.add_argument("--speed", type=float, help="P0 preview speed, 0.5 for half speed, 1 for native")
     p.add_argument("--pause-seconds", type=float, help="Wall pause at grasp, lift, return or failure")
     p.add_argument("--grasp-z-mm", type=float,
@@ -85,6 +86,16 @@ def main():
         p.error("Unsupported anchor or right-arm mode")
     if recovery["dataset"]["format"] != "npy":
         p.error("V1 only supports NPY recovery stages")
+    replay = recovery["right_arm"].get("expert_replay") or {}
+    right_actions = None
+    if args.replay_right or replay.get("enabled", False):
+        if not direct or not replay or not ec.get("async_control", True):
+            p.error("Right replay requires reset P0, expert_replay config and async_control")
+        from .right_replay import load_right_actions, replay_right
+        right_actions = load_right_actions(replay, ec["frequency"])
+        replay.update(enabled=True, stop_frame=len(right_actions) - 1)
+        print(f"[RIGHT] episode={replay['episode_index']} frames=0..{replay['stop_frame']} "
+              f"then hold {right_actions[-1].tolist()}", flush=True)
     record_video = recovery["output"].get("record_video", False)
     if type(record_video) is not bool:
         p.error("recovery.output.record_video must be boolean")
@@ -211,18 +222,25 @@ def main():
                     ctx = {"reason": "reset", "step": 0, "observation": obs, "last_action": last}
                     if video:
                         video.frame(adapter.last_raw_observation, 0, info.get("stage", "?"), "RESET")
+                    if right_actions is not None:
+                        replay_right(adapter, ctx, right_actions, video)
                 else:
                     ctx = run(adapter, policy, spec, cfg, seed, detect, predict_chunk,
                               on_frame=base_frame if video else None)
                 status = {"episode_index": ep, "reason": ctx["reason"], "step": ctx["step"], "saved": False}
                 if ctx["reason"] == "ood":
                     status["ood_arms"] = list(ctx["event"].arms)
-                if direct or ("left" in status.get("ood_arms", ()) and ctx["last_action"] is not None):
+                if right_actions is not None:
+                    status["expert_replay"] = dict(replay)
+                if ctx["reason"] == "reset" or ("left" in status.get("ood_arms", ()) and ctx["last_action"] is not None):
                     obs, last = ctx["observation"], ctx["last_action"]
                     scene = Scene(adapter, recovery)
                     metadata = {"episode_index": ep, "seed": seed, "trigger": ctx["reason"],
                                 "anchor_left_joints": obs[spec["state_key"]][:7].copy(),
                                 "right_hold_action": last[8:].copy(), "object_pose_start": scene.object_pose()}
+                    if right_actions is not None:
+                        status["expert_replay"]["door_angle_rad"] = scene.door_angle()
+                        metadata["expert_replay"] = status["expert_replay"]
                     if not direct:
                         event = ctx["event"]
                         metadata.update(detection_step=event.env_step, stop_step=ctx["step"],

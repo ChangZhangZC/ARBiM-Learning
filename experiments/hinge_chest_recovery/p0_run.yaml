@@ -56,7 +56,13 @@ recovery:
   target:
     object_body: HingeChest_black_box_body
     door_joint: HingeChest_chest_hinge
-  right_arm: {mode: hold_last_action}
+  right_arm:
+    mode: hold_last_action
+    expert_replay:
+      enabled: false  # or pass --replay-right to collection.collect
+      root: /data/chang/datasets/duobench/hinge_chest/sim
+      episode_index: 0  # reuse one expert trajectory across all resets
+      stop_frame: null  # inclusive, zero-based. null plays through the last action
   trigger: {mode: reset}  # Collection only. Eval still uses Geometry Flow OOD.
   grasp:
     pre_grasp_height: 0.06
