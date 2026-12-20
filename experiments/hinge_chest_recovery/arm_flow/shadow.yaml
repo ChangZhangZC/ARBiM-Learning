@@ -1,0 +1,71 @@
+# Geometry Flow monitored Hinge-Chest rollout.
+env:
+  backend: duobench
+  task: hinge_chest
+
+  headless: false
+  control_mode: joints            # absolute joint positions
+  relative_to: none
+
+  frequency: 30
+  camera_resolution: null        # null=RCS native (currently 1280x720); [1920, 1080] for Full HD
+  realtime: true
+  async_control: true
+
+  binary_gripper: true
+  binarize_state_gripper: true    # RCS lerobot-convert --binarize-gripper
+  gripper_threshold: 0.9         # RCS converter uses > 0.9
+
+  camera_map:
+    observation.images.head: head
+    observation.images.left_wrist: left_wrist
+    observation.images.right_wrist: right_wrist
+
+policy:
+  checkpoint_path: outputs/train_il/duobench_hinge_chest/rl100_dp2d/run_20261116_152846/checkpoints/last.ckpt
+  weights: raw
+  device: cuda:0
+
+  deterministic: true
+  n_action_steps: null           # null = checkpoint's native action slice
+  num_inference_steps: null      # null = checkpoint's native DDIM settings
+
+rollout:
+  execute_steps: 8              # each prediction executes up to this many steps
+  max_env_steps: 1000            # edit this value for smoke; use >112 to obtain default Flow scores
+  post_success_steps: 5          # execute five additional policy actions after native success (0=upstream)
+
+  seed: 42
+  num_episodes: 10               # CLI --episodes overrides
+
+geometry_flow:
+  context: arm_local
+  model_dir: outputs/failure_detection/arm_local_smoke
+  device: cuda:0
+
+da3:
+  device: cuda:0
+
+inference:
+  inference_stride: 8
+  left_nll_threshold: null
+  right_nll_threshold: null
+  nll_consecutive: 1
+  stop_on_ood: false
+
+output: {}
+recovery:
+  anchor: {mode: none}
+routing:
+  enabled: false
+  resume_base_policy: false
+  execute_steps: 4
+  max_attempts: 1
+  max_recovery_steps: 150
+  completion: {mode: fixed_steps, min_steps: 1, stable_steps: 1, fixed_steps: 1}
+  routes: {left_ood: abort, right_ood: abort, both_ood: abort}
+  output:
+    directory: outputs/eval/arm_local
+    run_name: shadow_{timestep}
+    live_view: true
+    record_video: false
