@@ -97,6 +97,8 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
             if sample is not None:
                 display.sample(step, sample["score"], sample, info.get("stage"), ms, chunk=chunk)
             return None
+        if trace is not None:
+            trace.setdefault("flow_scores", []).append(dict(step=step, **score))
         arms = tuple(decision.update(score)["ood_arms"])
         if arms:
             events.append({"step": step, "arms": list(arms),
@@ -365,7 +367,13 @@ def main(*, closed_loop=None):
     resolve_control_mode(ec)
     cfg["output"]["live_view"] = cfg["output"]["record_video"] = False
     from arbim.envs.duobench import DuoBenchAdapter, create_duobench_env, validate_dataset_spec
-    from arbim.geometry_flow.detector import GeometryMonitor
+    context = cfg["geometry_flow"].get("context", "bimanual")
+    if context == "arm_local":
+        from ..arm_flow.local import LocalMonitor as GeometryMonitor
+    elif context == "bimanual":
+        from arbim.geometry_flow.detector import GeometryMonitor
+    else:
+        p.error("geometry_flow.context must be bimanual or arm_local")
     from arbim.geometry_flow.decision import ManualNLLStop
     from arbim.rollout.monitoring.observation import validate_monitor
     from arbim.rollout.monitoring.viewer import live_overlay
