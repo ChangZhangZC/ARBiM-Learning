@@ -313,11 +313,18 @@ def main(*, closed_loop=None):
     p.add_argument("--left-checkpoint")
     args = p.parse_args()
     cfg = yaml.safe_load(Path(args.config).read_text())
-    ec, rc, ic, routing = (cfg[k] for k in ("env","rollout","inference","routing"))
+    rc, routing = cfg["rollout"], cfg["routing"]
     if args.left_checkpoint:
         routing["policies"]["recovery_left"]["checkpoint_path"] = args.left_checkpoint
     if args.episodes is not None:
         rc["num_episodes"] = args.episodes
+    cfg["output"]["live_view"] = cfg["output"]["record_video"] = False
+    return run(cfg, p, closed_loop=closed_loop, output=args.output)
+
+
+def run(cfg, p, *, closed_loop=None, output=None, save_plots=False):
+    """Run a resolved evaluation configuration using the shared rollout and video path."""
+    ec, rc, ic, routing = (cfg[k] for k in ("env","rollout","inference","routing"))
     if rc["num_episodes"] < 1 or routing["max_attempts"] < 1 or routing["max_recovery_steps"] < 1 or routing["execute_steps"] < 1:
         p.error("Positive episode/recovery budgets required")
     if routing["enabled"] and (ic["left_nll_threshold"] is None or not ic["stop_on_ood"]):
@@ -365,7 +372,6 @@ def main(*, closed_loop=None):
                 if name not in ("hold","base")}
     # Honor the same fixed-rate control setting as collection.
     resolve_control_mode(ec)
-    cfg["output"]["live_view"] = cfg["output"]["record_video"] = False
     from arbim.envs.duobench import DuoBenchAdapter, create_duobench_env, validate_dataset_spec
     context = cfg["geometry_flow"].get("context", "bimanual")
     if context == "arm_local":
@@ -396,7 +402,7 @@ def main(*, closed_loop=None):
     print(f"[FLOW] checkpoint={monitor.checkpoint_mode} temporal={monitor.contract['temporal']} inference_stride={monitor.history.inference_stride}", flush=True)
     print(f"[OOD] limits={decision.limits} consecutive={decision.consecutive} stop_on_ood={ic.get('stop_on_ood', True)}", flush=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    out = Path(args.output or Path(routing["output"]["directory"])/routing["output"]["run_name"].replace("{timestep}",timestamp))
+    out = Path(output or Path(routing["output"]["directory"])/routing["output"]["run_name"].replace("{timestep}",timestamp))
     out.mkdir(parents=True, exist_ok=False)
     (out/"config_resolved.yaml").write_text(yaml.safe_dump(cfg,sort_keys=False))
     results = []
@@ -412,7 +418,7 @@ def main(*, closed_loop=None):
                 recording_context = (EpisodeRecording(out / f"episode_{ep:06d}", ec["frequency"],
                                           monitor.meta["roi"], decision.limits,
                                           record_video=record_video, live_view=live_view)
-                                     if live_view or record_video else nullcontext(None))
+                                     if live_view or record_video or save_plots else nullcontext(None))
                 trace = {}
                 trace_dir = out / f"episode_{ep:06d}"
                 try:

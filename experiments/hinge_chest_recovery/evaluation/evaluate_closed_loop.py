@@ -156,7 +156,13 @@ def evaluate_episode(adapter, base, learned, monitor, decision, cfg, seed, *, di
                 arms = tuple(s for s, threshold in decision.limits.items()
                              if threshold is not None and score[s + "_nll"] > threshold)
             else:
-                arms = tuple(decision.update(score)["ood_arms"])
+                judged = decision.update(score)
+                arms = tuple(judged["ood_arms"])
+            if trace is not None:
+                trace.setdefault("flow_scores", []).append(dict(
+                    step=env.step_count, monitor_step=tick, chunk=chunk, monitor_ms=ms,
+                    recheck=frozen is not None, **score,
+                    **({"ood_arms": list(arms)} if frozen else judged)))
             print(f"[{'RECHECK' if frozen else 'FLOW'}] env={env.step_count} "
                   f"monitor={tick} score={score} arms={arms}", flush=True)
         if display:

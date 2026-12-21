@@ -30,6 +30,8 @@ class EvaluationDisplay:
 
     def p0_frame(self, raw, step, stage, phase, arms):
         """Keep mature recording and NLL history. Show current wrists while Flow is paused."""
+        if not self.recording.display:
+            return
         import numpy as np
         from arbim.rollout.monitoring.visualization import _fit, _label
         self.frame(raw, step, stage)
