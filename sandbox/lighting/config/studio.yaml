@@ -1,0 +1,27 @@
+lighting:
+  enabled: true
+  replace_scene_lights: true
+  headlight:
+    ambient: [0.20, 0.20, 0.20]
+    diffuse: [0.35, 0.35, 0.35]
+    specular: [0, 0, 0]
+  lights:
+    - name: main
+      type: directional
+      direction: [0.3, -0.3, -1]
+      position: [0, 0, 2]
+      diffuse: [0.45, 0.45, 0.45]
+      specular: [0.05, 0.05, 0.05]
+      castshadow: true
+    - name: left_fill
+      type: directional
+      direction: [0, -0.7, -1]
+      diffuse: [0.22, 0.22, 0.22]
+      specular: [0, 0, 0]
+      castshadow: false
+    - name: right_fill
+      type: directional
+      direction: [0, 0.7, -1]
+      diffuse: [0.22, 0.22, 0.22]
+      specular: [0, 0, 0]
+      castshadow: false

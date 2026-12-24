@@ -1,0 +1,31 @@
+lighting:
+  enabled: true
+  replace_scene_lights: true
+  headlight:
+    active: true
+    ambient: [0.15, 0.15, 0.15]
+    diffuse: [0.45, 0.45, 0.45]
+    specular: [0, 0, 0]
+
+  lights:
+    - name: main
+      type: directional
+      active: true
+      position: [0, 0, 2]
+      direction: [0.3, -0.3, -1]
+      ambient: [0, 0, 0]
+      diffuse: [0.60, 0.60, 0.60]
+      specular: [0.05, 0.05, 0.05]
+      castshadow: false
+
+    # World coordinates in metres. The table is at about z=0.81.
+    - name: fill
+      type: spot
+      active: true
+      position: [0.50, 0.85, 1.85]
+      direction: [0, -0.7, -1]
+      cutoff: 55
+      exponent: 2
+      diffuse: [0.25, 0.25, 0.25]
+      specular: [0, 0, 0]
+      castshadow: false
