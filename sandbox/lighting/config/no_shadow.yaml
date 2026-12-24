@@ -1,0 +1,4 @@
+lighting:
+  enabled: true
+  # Keep every other property of the native lights.
+  castshadow: false
