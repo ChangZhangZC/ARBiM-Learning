@@ -57,6 +57,7 @@ python -m sandbox.data_generation.collect --seed 42 --episodes 5 --output "$BASE
 python -m sandbox.data_generation.collect --seed 1042 --episodes 45 --output "$BASE/run_02"
 ```
 
+- 采集时每次尝试后刷新进度。Episode 只统计已保存的成功轨迹，attempts 为总尝试次数。ETA 按实际耗时和保存条数估算，含失败重试及写盘，首条成功前显示 --:--:--。加 `--verbose` 恢复逐阶段输出。
 - `--episodes` 指成功条数。每次尝试使用下一个 seed，失败丢弃，已经保存的成功轨迹保留。没有断点续采、失败记录或录像。默认最多尝试目标数的 5 倍，可用 `--max-attempts` 覆盖。达到上限未收齐时命令以非零状态退出。
 - 默认固定使用 YAML 的右臂专家（初始值 0）。可选 `--expert-episodes 0 2 5` 从指定的已验证轨迹中随机抽取。不同批次使用不重叠的种子范围。
 - 每条成功轨迹一个 `episode_000000/stage.npy`，为结构化数组，使用 `np.load(path, mmap_mode="r", allow_pickle=False)` 读取。每行含执行前的 16D 状态、发出的 16D 指令、三路 224×224 RGB、fps、seed 和专家编号。状态夹爪使用现有 rollout 的 >0.9 二值化。30 Hz，左臂在前。361 帧约 156 MiB，内存仅缓冲当前轨迹。

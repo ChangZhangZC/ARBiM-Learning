@@ -1,7 +1,11 @@
 """Collect successful V2 Hinge Chest demonstrations into a fresh directory."""
 import argparse
+from contextlib import nullcontext, redirect_stdout
+import os
 from pathlib import Path
 import random
+import sys
+from time import monotonic
 
 from .motion import MotionError
 from .preview import DEFAULT, expert_inputs, make_env, read_config, reset
@@ -25,6 +29,20 @@ def attempt(env, cfg, actions, reference, root, index):
     return True
 
 
+def duration(seconds):
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, seconds = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def progress(saved, goal, attempts, started, single_line):
+    elapsed = monotonic() - started
+    eta = duration(elapsed * (goal - saved) / saved) if saved else "--:--:--"
+    line = (f"Episode {saved}/{goal} | elapsed {duration(elapsed)} | ETA {eta}"
+            f" | attempts {attempts}")
+    print(line, file=sys.stderr, end="\r" if single_line else "\n", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT)
@@ -34,6 +52,7 @@ def main():
     parser.add_argument("--max-attempts", type=int, help="Default: five attempts per requested success")
     parser.add_argument("--seed", type=int, help="First scene seed, incremented on every attempt")
     parser.add_argument("--expert-episodes", type=int, nargs="+", help="Sample from these expert IDs")
+    parser.add_argument("--verbose", action="store_true", help="Keep per-phase motion logs")
     args = parser.parse_args()
     limit = args.max_attempts if args.max_attempts is not None else 5 * args.episodes
     if args.episodes < 1 or limit < args.episodes:
@@ -58,15 +77,27 @@ def main():
     try:
         root.mkdir(parents=True, exist_ok=False)
         cache = {}
-        for i in range(limit):
-            cfg["seed"] = seed + i
-            ep = cfg["right"]["episode_index"] = rng.choice(ids)
-            if ep not in cache:
-                cache[ep] = expert_inputs(experts, cfg, True)
-            if attempt(env, cfg, *cache[ep], root, saved):
-                saved += 1
-                if saved == args.episodes:
-                    break
+        started = monotonic()
+        single_line = sys.stderr.isatty() and not args.verbose
+        progress(0, args.episodes, 0, started, single_line)
+        try:
+            with nullcontext() if args.verbose else open(os.devnull, "w") as sink:
+                for i in range(limit):
+                    cfg["seed"] = seed + i
+                    ep = cfg["right"]["episode_index"] = rng.choice(ids)
+                    # Keep warnings, exceptions and progress visible on stderr.
+                    with nullcontext() if args.verbose else redirect_stdout(sink):
+                        if ep not in cache:
+                            cache[ep] = expert_inputs(experts, cfg, True)
+                        success = attempt(env, cfg, *cache[ep], root, saved)
+                    if success:
+                        saved += 1
+                    progress(saved, args.episodes, i + 1, started, single_line)
+                    if saved == args.episodes:
+                        break
+        finally:
+            if single_line:
+                print(file=sys.stderr, flush=True)
     finally:
         env.close()
     if saved != args.episodes:
