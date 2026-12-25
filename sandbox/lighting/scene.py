@@ -61,10 +61,7 @@ def _pregrasp(env, sim, qpos):
     raise RuntimeError("Pregrasp IK failed. Try another --seed or --pose reset.")
 
 
-def snapshot(seed, pose):
-    from duobench.tasks.hinge_chest import HingeChestEnvConfig
-    from rcs.envs.base import ControlMode, RelativeTo
-
+def register_egl_cleanup():
     # RCS 0.7.4 holds a process-wide context past MuJoCo's EGL termination.
     # Release it first on CLI exit. Other backends need no intervention.
     bootstrap = sys.modules.get("rcs.sim.render_context_bootstrap")
@@ -73,6 +70,12 @@ def snapshot(seed, pose):
     if getattr(backend, "backend", None) == "egl" and hasattr(context, "free"):
         atexit.register(context.free)
 
+
+def snapshot(seed, pose):
+    from duobench.tasks.hinge_chest import HingeChestEnvConfig
+    from rcs.envs.base import ControlMode, RelativeTo
+
+    register_egl_cleanup()
     creator = HingeChestEnvConfig()
     cfg = creator.config()
     cfg.headless = True
