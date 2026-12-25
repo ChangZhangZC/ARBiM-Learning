@@ -9,7 +9,7 @@ import sys
 
 import numpy as np
 
-from .lighting import CONFIG, apply_lighting, load_config
+from .lighting import DEFAULT_CONFIG, apply_lighting, load_config
 from .scene import CAMERAS, register_egl_cleanup
 
 
@@ -93,7 +93,7 @@ def create_lighting_env(env_cfg, lighting_config=None):
             cam = cfg.camera_cfgs[name]
             cam.resolution_width, cam.resolution_height = size
 
-    path = lighting_config if lighting_config is not None else env_cfg.get("lighting_config")
+    path = lighting_config if lighting_config is not None else env_cfg.get("lighting_config", DEFAULT_CONFIG)
     lighting = load_config(path) if path is not None else {"enabled": False}
     task = "duobench/hinge_chest"
     if not lighting["enabled"]:
@@ -109,7 +109,7 @@ def create_lighting_env(env_cfg, lighting_config=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=CONFIG / "no_shadow.yaml")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Lighting preset (default: front.yaml)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--steps", type=int, help="Default: until Ctrl+C in GUI, 30 steps headless")

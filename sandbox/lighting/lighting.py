@@ -5,6 +5,7 @@ import numpy as np
 import yaml
 
 CONFIG = Path(__file__).with_name("config")
+DEFAULT_CONFIG = CONFIG / "front.yaml"
 COLORS = {"ambient", "diffuse", "specular"}
 COMMON = COLORS | {"active"}
 LIGHT = COMMON | {"name", "type", "position", "direction", "castshadow", "cutoff", "exponent"}
