@@ -9,12 +9,20 @@ from arbim.envs.duobench import CAMERAS, RCS_NAMES, to_dataset_observation
 
 STATE = "observation.state"
 CAMERA_MAP = {f"observation.images.{arm}": arm for arm in CAMERAS}
+IMAGE_SHAPE = (224, 224, 3)
 SPEC = dict(state_key=STATE, state_dim=16, action_dim=16, state_shape=(16,), action_shape=(16,),
             state_names=RCS_NAMES, action_names=RCS_NAMES, camera_keys=tuple(CAMERA_MAP),
-            camera_shapes={key: (3, 180, 320) for key in CAMERA_MAP})
-DTYPE = np.dtype([(STATE, "f4", (16,)), ("action", "f4", (16,)),
-                  *[(key, "u1", (180, 320, 3)) for key in CAMERA_MAP],
-                  ("fps", "i4"), ("seed", "i8"), ("expert_episode", "i8")])
+            camera_shapes={key: (3, *IMAGE_SHAPE[:2]) for key in CAMERA_MAP})
+
+
+def stage_dtype(shape):
+    return np.dtype([(STATE, "f4", (16,)), ("action", "f4", (16,)),
+                     *[(key, "u1", shape) for key in CAMERA_MAP],
+                     ("fps", "i4"), ("seed", "i8"), ("expert_episode", "i8")])
+
+
+DTYPE = stage_dtype(IMAGE_SHAPE)
+LEGACY_DTYPE = stage_dtype((180, 320, 3))
 
 
 class Episode:

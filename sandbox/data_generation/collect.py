@@ -6,7 +6,7 @@ import random
 from .motion import MotionError
 from .preview import DEFAULT, expert_inputs, make_env, read_config, reset
 from .right_replay import Experts
-from .stage import Episode
+from .stage import Episode, IMAGE_SHAPE
 
 
 def attempt(env, cfg, actions, reference, root, index):
@@ -48,7 +48,12 @@ def main():
     root = args.output.expanduser()
     if root.exists():
         parser.error(f"Choose a new output directory: {root}")
-    env = make_env(cfg, True)
+    collection = cfg.get("collection", {})
+    resolution = collection.get("camera_resolution", [1280, 720])
+    if collection.get("storage_resolution", [224, 224]) != list(IMAGE_SHAPE[:2]):
+        parser.error("The expert format requires 224x224 RGB storage")
+    print(f"[collection] render={resolution} resize=224x224 fps=30")
+    env = make_env(cfg, True, camera_resolution=resolution)
     saved = 0
     try:
         root.mkdir(parents=True, exist_ok=False)

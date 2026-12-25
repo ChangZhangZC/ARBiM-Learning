@@ -59,7 +59,7 @@ python -m sandbox.data_generation.collect --seed 1042 --episodes 45 --output "$B
 
 - `--episodes` 指成功条数。每次尝试使用下一个 seed，失败丢弃，已经保存的成功轨迹保留。没有断点续采、失败记录或录像。默认最多尝试目标数的 5 倍，可用 `--max-attempts` 覆盖。达到上限未收齐时命令以非零状态退出。
 - 默认固定使用 YAML 的右臂专家（初始值 0）。可选 `--expert-episodes 0 2 5` 从指定的已验证轨迹中随机抽取。不同批次使用不重叠的种子范围。
-- 每条成功轨迹一个 `episode_000000/stage.npy`，为结构化数组，使用 `np.load(path, mmap_mode="r", allow_pickle=False)` 读取。每行含执行前的 16D 状态、发出的 16D 指令、三路 320×180 RGB、fps、seed 和专家编号。状态夹爪使用现有 rollout 的 >0.9 二值化。30 Hz，左臂在前。361 帧约 179 MiB，内存仅缓冲当前轨迹。
+- 每条成功轨迹一个 `episode_000000/stage.npy`，为结构化数组，使用 `np.load(path, mmap_mode="r", allow_pickle=False)` 读取。每行含执行前的 16D 状态、发出的 16D 指令、三路 224×224 RGB、fps、seed 和专家编号。状态夹爪使用现有 rollout 的 >0.9 二值化。30 Hz，左臂在前。361 帧约 156 MiB，内存仅缓冲当前轨迹。
 - 场景、输入数据、文件系统等异常直接报错，避免把配置或读写问题当成动作失败。
 
 ## 多目录转换为独立 LeRobot 数据集
@@ -74,4 +74,9 @@ python -m sandbox.data_generation.convert_lerobot \
     --output "$BASE/lerobot_v2"
 ```
 
-按输入目录顺序递归查找本版 stage.npy，每个目录内按路径排序。不同目录同名 Episode 保留，重复传入同一路径只转换一次。每个文件单独调用 save_episode，由 LeRobot 连续编号。使用 image 特征保存三路 RGB，不生成视频，不上传，不修改原目录。仅支持本采集器的格式，勿混入旧 Recovery 数据。
+按输入目录顺序递归查找本版 stage.npy，每个目录内按路径排序。不同目录同名 Episode 保留，重复传入同一路径只转换一次。每个文件单独调用 save_episode，由 LeRobot 连续编号。使用 LeRobot v3.0 的 video 特征保存三路训练 RGB（FR3、AV1、yuv420p、30 Hz、无音频）。不上传，不修改原目录。仅支持本采集器的格式，勿混入旧 Recovery 数据。
+
+
+采集默认 1280×720 渲染，沿用 ARBiM 的 torchvision Resize 直接缩放到 224×224，不裁剪、不填边。仅预览仍以 320×180 渲染。采集阶段不生成 MP4。旧版 320×180 的 stage.npy 在转换时会缩放到相同尺寸，原始细节无法恢复。
+
+转换建议用仓库指定的 PyAV 15.x（15.1.0 已验证编码，19.1.0 的帧率类型与本版 LeRobot 不兼容），需要支持 libsvtav1，命令 `python -c "import av; print(av.codec.Codec('libsvtav1', 'w').name)"` 可检查。转换结束时检查 meta/info.json 中的数据集版本、轨迹数、总帧数及三路视频规格，全部通过才发布目标目录。

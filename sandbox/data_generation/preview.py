@@ -32,14 +32,14 @@ def read_config(args):
     return cfg
 
 
-def make_env(cfg, headless):
+def make_env(cfg, headless, *, camera_resolution=(320, 180)):
     if sys.platform.startswith("linux"):
         if not headless and not os.environ.get("DISPLAY"):
             raise RuntimeError("No DISPLAY. Use --headless or a desktop session.")
         os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
     env = create_lighting_env(dict(headless=headless, realtime=not headless,
                                    frequency=cfg["frequency"], async_control=True,
-                                   camera_resolution=[320, 180]))
+                                   camera_resolution=list(camera_resolution)))
     register_egl_cleanup()
     return env
 

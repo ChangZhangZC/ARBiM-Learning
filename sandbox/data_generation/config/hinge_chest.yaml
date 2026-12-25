@@ -1,6 +1,9 @@
 # Sequential motion preview and collection. SI units, absolute joint commands at 30 Hz.
 seed: 42
 frequency: 30
+collection:
+  camera_resolution: [1280, 720]  # width, height before RGB resize
+  storage_resolution: [224, 224]  # fixed expert dataset contract
 right:
   root: /data/chang/datasets/duobench/hinge_chest/sim
   episode_index: 0
