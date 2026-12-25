@@ -132,31 +132,27 @@ class Preview:
     def pause(self, name, steps, grip, **kwargs):
         return self.move(name, [self.action[:7].copy()] * steps, grip, **kwargs)
 
-    def run_left(self, *, lift_only=False):
+    def run_left(self, *, lift_only=False, reference=None):
         if not lift_only and not self.require_open:
             raise MotionError("Right arm must finish opening the lid before the left starts")
         cfg = self.cfg
         start = self.cube.xpos.copy()
-        site = self.site.xpos.copy()
-        height = site[2] + cfg["travel_height"] - start[2]
-        approach, descend, lift, rot = self.planner.pick(
-            self.action[:7].astype(float), start, self.cube.xmat.reshape(3, 3), height, self.screen)
+        approach, rot = self.planner.pick(
+            self.action[:7].astype(float), start, self.cube.xmat.reshape(3, 3), self.screen)
         self.move("approach", approach, 1.)
-        self.move("descend", descend, 1.)
         self.pause("settle", cfg["settle_steps"], 1.)
         touched = self.pause("grasp", cfg["close_hold_steps"], 0.)
         if touched != self.pads:
             raise MotionError(f"Missing grasp contacts: {touched}")
-        self.screen(lift, carrying=True)
-        self.move("lift", lift, 0., carrying=True)
-        self.pause("verify_lift", cfg["settle_steps"], 0., carrying=True)
+        path = self.plan_carry(approach[-1], rot, reference, lift_only)
+        # Verify lift in flight, without inserting a stop at the peak.
+        split = len(path) if lift_only else round(.48 * len(path))
+        self.move("lift", path[:split], 0., carrying=True)
         if self.cube.xpos[2] - start[2] < cfg["min_lift_height"]:
             raise MotionError("Insufficient lift")
         if lift_only:
             return
-        transfer, lower = self.plan_transfer(lift[-1], site, rot)
-        self.move("transfer", transfer, 0., carrying=True)
-        self.move("lower", lower, 0., carrying=True)
+        self.move("transfer_and_lower", path[split:], 0., carrying=True)
         self.pause("settle_place", cfg["settle_steps"], 0., carrying=True)
         self.begin("release")
         self.action[7] = 1.
@@ -166,21 +162,29 @@ class Preview:
                 return
         raise MotionError("Released without native placement success")
 
-    def plan_transfer(self, seed, site, grasp_rot):
-        # The open lid and the frozen right wrist occupy different space per expert.
-        # Try the unchanged grasp first, then rotate during transit if necessary.
-        options = []
-        for yaw in np.deg2rad(self.cfg["place_yaw_fallback_deg"]):
-            c, s = np.cos(yaw), np.sin(yaw)
-            options.append(np.array([[c, s, 0.], [s, -c, 0.], [0., 0., -1.]]))
-        options.sort(key=lambda r: -np.trace(grasp_rot.T @ r))
+    def plan_carry(self, seed, grasp_rot, reference, lift_only):
+        candidates = []
+        if reference is not None and not lift_only:
+            candidates.append(("expert", self.planner.fk(reference).rotation_m()))
+        if not candidates or self.cfg["allow_rotation_fallback"]:
+            candidates.append(("grasp", grasp_rot))
+            if not lift_only:
+                options = []
+                for yaw in np.deg2rad(self.cfg["place_yaw_fallback_deg"]):
+                    c, s = np.cos(yaw), np.sin(yaw)
+                    options.append(np.array([[c, s, 0.], [s, -c, 0.], [0., 0., -1.]]))
+                options.sort(key=lambda r: -np.trace(grasp_rot.T @ r))
+                candidates.extend(("yaw", r) for r in options)
         errors = []
-        for rot in [grasp_rot, *options]:
+        for source, rot in candidates:
             try:
-                path, lower = self.planner.place(seed, self.cube.xpos, site, rot)
-                self.screen(path + lower, carrying=True)
-                print(f"[place] yaw={np.degrees(np.arctan2(rot[1,0], rot[0,0])):.1f} deg")
-                return path, lower
+                path = self.planner.carry(seed, self.cube.xpos.copy(), self.site.xpos.copy(),
+                                          rot, lift_only=lift_only)
+                self.screen(path, carrying=True)
+                tilt = np.degrees(np.arccos(np.clip(-rot[2, 2], -1., 1.)))
+                print(f"[carry] rotation={source} tilt={tilt:.1f} deg")
+                return path
             except MotionError as exc:
+                print(f"[carry] rejected {source}: {exc}")
                 errors.append(str(exc))
         raise MotionError(f"No clear placement path: {errors}")

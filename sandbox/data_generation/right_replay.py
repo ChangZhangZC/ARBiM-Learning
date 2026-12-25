@@ -55,3 +55,16 @@ class Experts:
         if state:
             return actions, matrix("observation.state")
         return actions[:, 8:].copy()
+
+
+def release_joints(actions, states, frame=None):
+    """Use state at the final closed-to-open command, before env.step(action)."""
+    if frame is None:
+        closed = actions[:, 7] < .5
+        edges = np.flatnonzero(closed[:-1] & ~closed[1:]) + 1
+        if not len(edges):
+            return None, None
+        frame = int(edges[-1])
+    if type(frame) is not int or not 0 <= frame < len(states):
+        raise ValueError("expert_release_frame outside the full episode")
+    return frame, states[frame, :7].astype(float)

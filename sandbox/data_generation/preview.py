@@ -9,7 +9,7 @@ import yaml
 
 from sandbox.lighting.environment import create_lighting_env, register_egl_cleanup
 from .motion import MotionError, Preview
-from .right_replay import Experts
+from .right_replay import Experts, release_joints
 
 DEFAULT = Path(__file__).with_name("config") / "hinge_chest.yaml"
 
@@ -68,8 +68,20 @@ def main():
         right["episode_index"] = args.episode
     if args.stop_frame is not None:
         right["stop_frame"] = args.stop_frame
+    reference = None
     if args.mode != "left":
-        actions = Experts(cfg).read(right["episode_index"], right["stop_frame"])
+        experts = Experts(cfg)
+        actions = experts.read(right["episode_index"], right["stop_frame"])
+        if args.mode == "full" and cfg["left"]["use_expert_rotation"]:
+            # The right hold frame often precedes the left release by several seconds.
+            full, state = experts.read(right["episode_index"], state=True)
+            frame, reference = release_joints(full, state, cfg["left"]["expert_release_frame"])
+            if reference is None:
+                if not cfg["left"]["allow_rotation_fallback"]:
+                    parser.error("Missing left release. Set left.expert_release_frame.")
+                print("[expert] no release edge, using geometric placement")
+            else:
+                print(f"[expert] left release frame={frame}")
         print(f"[expert] episode={right['episode_index']} frames={len(actions)}")
     print(f"[preview] mode={args.mode} seed={cfg['seed']} lighting=front")
     env = make_env(cfg, args.headless)
@@ -79,7 +91,7 @@ def main():
             if args.mode != "left":
                 run.open_lid(actions, verify_steps=3 * cfg["frequency"] if args.mode == "right" else 0)
             if args.mode != "right":
-                run.run_left(lift_only=args.mode == "left")
+                run.run_left(lift_only=args.mode == "left", reference=reference)
         except MotionError as exc:
             raise SystemExit(f"[FAIL] phase={run.phase} step={run.steps} {exc}") from exc
         print(f"[PASS] {args.mode} steps={run.steps} cube={run.cube.xpos.round(4)}")

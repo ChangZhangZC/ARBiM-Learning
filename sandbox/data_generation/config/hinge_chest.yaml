@@ -9,6 +9,9 @@ right:
   stable_steps: 10
   angle_tolerance: 0.025
 left:
+  use_expert_rotation: true
+  expert_release_frame: null  # optional full-episode frame override
+  allow_rotation_fallback: true
   pre_grasp_height: 0.060
   tcp_height_offset: 0.015
   close_hold_steps: 15
@@ -17,8 +20,8 @@ left:
   release_height: 0.060 # open before cube enters native success volume
   place_xy: [-0.025, 0.065]  # world offsets from site center, toward left arm
   place_yaw_fallback_deg: [75, -75, 90, -90]  # only if fixed wrist path is blocked
-  speed: 0.36            # peak m/s during approach and transfer
-  vertical_speed: 0.16
+  speed: 0.42            # peak m/s during approach and transfer
+  vertical_speed: 0.23
   angular_speed: 1.4     # rad/s
   max_joint_step: 0.065  # rad per control step
-  settle_steps: 6
+  settle_steps: 4
