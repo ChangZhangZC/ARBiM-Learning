@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw, ImageFont
 from .lighting import CONFIG, load_config
 from .scene import CAMERAS, build_scene, options, output_dir, render, setup_gl, snapshot
 
-DEFAULTS = ("original", "no_shadow", "angled", "studio", "custom")
+DEFAULTS = ("original", "no_shadow", "angled", "studio", "custom", "front")
 
 
 def grid(rows, cameras, width):
