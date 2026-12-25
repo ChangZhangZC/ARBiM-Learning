@@ -1,6 +1,6 @@
-# Hinge Chest 顺序规控预览
+# Hinge Chest 顺序规控、成功采集与转换
 
-从仓库根目录运行，需要已有的 DuoBench / RCS 仿真环境和 ARBiM 的 src 路径。默认使用 sandbox 的 front 前光。只做仿真动作验证，不采集训练数据、不运行 Policy。
+从仓库根目录运行，需要已有的 DuoBench / RCS 仿真环境和 ARBiM 的 src 路径。默认使用 sandbox 的 front 前光。preview 只验证运动，collect 负责采集。两者都不运行 Policy。
 
 ```bash
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
@@ -45,3 +45,33 @@ python -m sandbox.data_generation.analyze_expert --episodes 0 1 2 --verify-right
 - `left.expert_release_frame` 可手动指定完整 episode 的放置参考帧，索引从 0 开始，与右臂保持帧独立。
 - `left.allow_rotation_fallback` 默认开启。没有释放边沿或专家朝向未通过 IK、碰撞检查时依次尝试抓取朝向和备用偏航角。关闭后要求使用专家朝向，失败即停止。
 - 日志 `[carry] rotation=expert` 表示使用了专家朝向，`grasp` 或 `yaw` 表示使用几何朝向。将 `left.use_expert_rotation` 改为 false 可单独对照连续轨迹。
+
+## 只采集成功轨迹
+
+在仓库根目录、已有的仿真环境中运行。默认无窗口，使用与预览相同的前光和 V2 规控。每次使用新目录。
+
+```bash
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+BASE=/data/chang/datasets/duobench/hinge_chest
+python -m sandbox.data_generation.collect --seed 42 --episodes 5 --output "$BASE/run_01"
+python -m sandbox.data_generation.collect --seed 1042 --episodes 45 --output "$BASE/run_02"
+```
+
+- `--episodes` 指成功条数。每次尝试使用下一个 seed，失败丢弃，已经保存的成功轨迹保留。没有断点续采、失败记录或录像。默认最多尝试目标数的 5 倍，可用 `--max-attempts` 覆盖。达到上限未收齐时命令以非零状态退出。
+- 默认固定使用 YAML 的右臂专家（初始值 0）。可选 `--expert-episodes 0 2 5` 从指定的已验证轨迹中随机抽取。不同批次使用不重叠的种子范围。
+- 每条成功轨迹一个 `episode_000000/stage.npy`，为结构化数组，使用 `np.load(path, mmap_mode="r", allow_pickle=False)` 读取。每行含执行前的 16D 状态、发出的 16D 指令、三路 320×180 RGB、fps、seed 和专家编号。状态夹爪使用现有 rollout 的 >0.9 二值化。30 Hz，左臂在前。361 帧约 179 MiB，内存仅缓冲当前轨迹。
+- 场景、输入数据、文件系统等异常直接报错，避免把配置或读写问题当成动作失败。
+
+## 多目录转换为独立 LeRobot 数据集
+
+使用仓库固定版本的 LeRobot 及其依赖。输出目录必须不存在。
+
+```bash
+export PYTHONPATH="$PWD/third_party/lerobot/src:$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+BASE=/data/chang/datasets/duobench/hinge_chest
+python -m sandbox.data_generation.convert_lerobot \
+    --inputs "$BASE/run_01" "$BASE/run_02" \
+    --output "$BASE/lerobot_v2"
+```
+
+按输入目录顺序递归查找本版 stage.npy，每个目录内按路径排序。不同目录同名 Episode 保留，重复传入同一路径只转换一次。每个文件单独调用 save_episode，由 LeRobot 连续编号。使用 image 特征保存三路 RGB，不生成视频，不上传，不修改原目录。仅支持本采集器的格式，勿混入旧 Recovery 数据。

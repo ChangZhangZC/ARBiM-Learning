@@ -9,6 +9,8 @@ class Preview:
     def __init__(self, env, obs, config):
         import mujoco as mj
         self.env = env
+        self.obs = obs
+        self.on_frame = None
         sim = env.get_wrapper_attr("sim")
         self.model, self.data = sim.model, sim.data
         self.scratch = mj.MjData(self.model)
@@ -78,7 +80,10 @@ class Preview:
     def tick(self):
         if self.done:
             raise MotionError("Attempt to step after termination")
-        _, _, term, trunc, info = self.env.step(to_env_action(self.action))
+        command = to_env_action(self.action)
+        if self.on_frame is not None:
+            self.on_frame(self.obs, command)
+        self.obs, _, term, trunc, info = self.env.step(command)
         self.steps += 1
         self.done = term or trunc
         touched = self.contacts(self.data)

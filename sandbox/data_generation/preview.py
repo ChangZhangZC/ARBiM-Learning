@@ -51,6 +51,27 @@ def reset(env, cfg):
     return Preview(env, obs, cfg)
 
 
+def expert_inputs(experts, cfg, full_mode):
+    right, left = cfg["right"], cfg["left"]
+    episode, stop = right["episode_index"], right["stop_frame"]
+    reference = None
+    if full_mode and left["use_expert_rotation"]:
+        # Read the release state before cropping the right replay.
+        full, state = experts.read(episode, state=True)
+        frame, reference = release_joints(full, state, left["expert_release_frame"])
+        if reference is None:
+            if not left["allow_rotation_fallback"]:
+                raise ValueError("Missing left release. Set left.expert_release_frame.")
+            print("[expert] no release edge, using geometric placement")
+        else:
+            print(f"[expert] left release frame={frame}")
+        actions = full[:, 8:].copy() if stop is None else experts.read(episode, stop)
+    else:
+        actions = experts.read(episode, stop)
+    print(f"[expert] episode={episode} frames={len(actions)}")
+    return actions, reference
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT)
@@ -68,21 +89,10 @@ def main():
         right["episode_index"] = args.episode
     if args.stop_frame is not None:
         right["stop_frame"] = args.stop_frame
-    reference = None
     if args.mode != "left":
-        experts = Experts(cfg)
-        actions = experts.read(right["episode_index"], right["stop_frame"])
-        if args.mode == "full" and cfg["left"]["use_expert_rotation"]:
-            # The right hold frame often precedes the left release by several seconds.
-            full, state = experts.read(right["episode_index"], state=True)
-            frame, reference = release_joints(full, state, cfg["left"]["expert_release_frame"])
-            if reference is None:
-                if not cfg["left"]["allow_rotation_fallback"]:
-                    parser.error("Missing left release. Set left.expert_release_frame.")
-                print("[expert] no release edge, using geometric placement")
-            else:
-                print(f"[expert] left release frame={frame}")
-        print(f"[expert] episode={right['episode_index']} frames={len(actions)}")
+        actions, reference = expert_inputs(Experts(cfg), cfg, args.mode == "full")
+    else:
+        reference = None
     print(f"[preview] mode={args.mode} seed={cfg['seed']} lighting=front")
     env = make_env(cfg, args.headless)
     try:
