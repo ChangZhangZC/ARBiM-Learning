@@ -1,0 +1,24 @@
+# Single-episode motion preview. SI units, absolute joint commands at 30 Hz.
+seed: 42
+frequency: 30
+right:
+  root: /data/chang/datasets/duobench/hinge_chest/sim
+  episode_index: 0
+  stop_frame: null       # inclusive, null searches for a steady open segment
+  open_angle: -1.20      # stricter than the benchmark's -0.8 rad
+  stable_steps: 10
+  angle_tolerance: 0.025
+left:
+  pre_grasp_height: 0.060
+  tcp_height_offset: 0.015
+  close_hold_steps: 15
+  min_lift_height: 0.025
+  travel_height: 0.14    # cube center above placement site
+  release_height: 0.060 # open before cube enters native success volume
+  place_xy: [-0.025, 0.065]  # world offsets from site center, toward left arm
+  place_yaw_fallback_deg: [75, -75, 90, -90]  # only if fixed wrist path is blocked
+  speed: 0.36            # peak m/s during approach and transfer
+  vertical_speed: 0.16
+  angular_speed: 1.4     # rad/s
+  max_joint_step: 0.065  # rad per control step
+  settle_steps: 6

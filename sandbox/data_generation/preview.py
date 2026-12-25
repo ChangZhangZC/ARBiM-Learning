@@ -1,0 +1,91 @@
+"""Preview one Hinge Chest trajectory in the front-lit sandbox. No dataset writes."""
+import argparse
+import os
+from pathlib import Path
+import sys
+
+import numpy as np
+import yaml
+
+from sandbox.lighting.environment import create_lighting_env, register_egl_cleanup
+from .motion import MotionError, Preview
+from .right_replay import Experts
+
+DEFAULT = Path(__file__).with_name("config") / "hinge_chest.yaml"
+
+
+def read_config(args):
+    cfg = yaml.safe_load(args.config.read_text())
+    if args.dataset_root is not None:
+        cfg["right"]["root"] = args.dataset_root
+    if args.seed is not None:
+        cfg["seed"] = args.seed
+    right, left = cfg["right"], cfg["left"]
+    if not (-1.55 <= right["open_angle"] <= -0.8 and right["stable_steps"] >= 2
+            and right["angle_tolerance"] > 0):
+        raise ValueError("Invalid lid angle or stability window")
+    if not (left["travel_height"] > left["release_height"] > 0.03):
+        raise ValueError("Release must be above the native goal and below travel height")
+    if any(left[k] <= 0 for k in ("speed", "vertical_speed", "angular_speed", "max_joint_step",
+                                  "close_hold_steps", "settle_steps", "min_lift_height", "pre_grasp_height")):
+        raise ValueError("Motion speeds, step counts and clearances must be positive")
+    return cfg
+
+
+def make_env(cfg, headless):
+    if sys.platform.startswith("linux"):
+        if not headless and not os.environ.get("DISPLAY"):
+            raise RuntimeError("No DISPLAY. Use --headless or a desktop session.")
+        os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
+    env = create_lighting_env(dict(headless=headless, realtime=not headless,
+                                   frequency=cfg["frequency"], async_control=True,
+                                   camera_resolution=[320, 180]))
+    register_egl_cleanup()
+    return env
+
+
+def reset(env, cfg):
+    seed = cfg["seed"]
+    env.unwrapped.np_random = np.random.default_rng(seed)
+    obs, _ = env.reset(seed=seed)
+    return Preview(env, obs, cfg)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=DEFAULT)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--dataset-root", type=Path)
+    parser.add_argument("--episode", type=int)
+    parser.add_argument("--stop-frame", type=int, help="Inclusive right-arm hold frame")
+    parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--mode", choices=["full", "left", "right"], default="full",
+                        help="left: standalone grasp/lift, right: open/hold, full: sequential task")
+    args = parser.parse_args()
+    cfg = read_config(args)
+    right = cfg["right"]
+    if args.episode is not None:
+        right["episode_index"] = args.episode
+    if args.stop_frame is not None:
+        right["stop_frame"] = args.stop_frame
+    if args.mode != "left":
+        actions = Experts(cfg).read(right["episode_index"], right["stop_frame"])
+        print(f"[expert] episode={right['episode_index']} frames={len(actions)}")
+    print(f"[preview] mode={args.mode} seed={cfg['seed']} lighting=front")
+    env = make_env(cfg, args.headless)
+    try:
+        run = reset(env, cfg)
+        try:
+            if args.mode != "left":
+                run.open_lid(actions, verify_steps=3 * cfg["frequency"] if args.mode == "right" else 0)
+            if args.mode != "right":
+                run.run_left(lift_only=args.mode == "left")
+        except MotionError as exc:
+            raise SystemExit(f"[FAIL] phase={run.phase} step={run.steps} {exc}") from exc
+        print(f"[PASS] {args.mode} steps={run.steps} cube={run.cube.xpos.round(4)}")
+    finally:
+        env.close()
+
+
+if __name__ == "__main__":
+    main()

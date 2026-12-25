@@ -1,0 +1,186 @@
+"""Sequential motion execution for simulation. Only tick() advances the environment."""
+import numpy as np
+
+from arbim.envs.duobench import to_env_action
+from .left_planner import MotionError, Planner
+
+
+class Preview:
+    def __init__(self, env, obs, config):
+        import mujoco as mj
+        self.env = env
+        sim = env.get_wrapper_attr("sim")
+        self.model, self.data = sim.model, sim.data
+        self.scratch = mj.MjData(self.model)
+        self.cfg = config["left"]
+        self.right = config["right"]
+        self.planner = Planner(env, self.cfg, config["frequency"])
+        self.joints = [self.model.joint(name).qposadr[0]
+                       for name in self.planner.robot.get_config().joints]
+        self.cube = self.data.body("HingeChest_black_box_body")
+        self.site = self.data.site("HingeChest_placement_site")
+        self.hinge = self.data.joint("HingeChest_chest_hinge")
+        self.pads = {self.model.body(f"gripperleft_{side}_pad").id for side in ("left", "right")}
+        self.table_id = self.model.body("vention_table").id
+        self.left_ids = {i for i in range(self.model.nbody)
+                         if self.model.body(i).name.startswith(("robotleft_", "gripperleft_", "left_"))}
+        self.action = np.r_[obs["left"]["joints"], 1., obs["right"]["joints"], 1.].astype(np.float32)
+        self.require_open = False
+        self.done = False
+        self.steps = 0
+        self.phase = "reset"
+
+    def begin(self, name):
+        self.phase = name
+        print(f"[{self.steps:04d}] {name} hinge={self.angle:.3f} cube={self.cube.xpos.round(4)}", flush=True)
+
+    @property
+    def angle(self):
+        return float(self.hinge.qpos[0])
+
+    def contacts(self, data):
+        touched = set()
+        for c in data.contact[:data.ncon]:
+            a, b = (int(self.model.geom_bodyid[g]) for g in (c.geom1, c.geom2))
+            if b in self.left_ids:
+                a, b = b, a
+            if a not in self.left_ids:
+                if self.cube.id in (a, b) and self.table_id not in (a, b) and (
+                        self.phase != "release" and c.dist < -0.0005):
+                    raise MotionError(f"Cube collision: {self.model.body(a).name}/{self.model.body(b).name}")
+                continue
+            if b == self.cube.id and a in self.pads:
+                if c.dist <= 0.0005:
+                    touched.add(a)
+            elif c.dist < -0.0005:
+                raise MotionError(f"Left collision: {self.model.body(a).name}/{self.model.body(b).name}")
+        return touched
+
+    def screen(self, path, carrying=False):
+        """Discrete waypoint check in scratch MjData, never edit live joint positions."""
+        import mujoco as mj
+        d = self.scratch
+        d.qpos[:] = self.data.qpos
+        if carrying:
+            tcp = self.planner.tcp()
+            offset = tcp.rotation_m().T @ (self.cube.xpos - tcp.translation())
+            rel_rot = tcp.rotation_m().T @ self.cube.xmat.reshape(3, 3)
+            adr = self.model.jnt_qposadr[self.model.body_jntadr[self.cube.id]]
+        for q in path:
+            d.qpos[self.joints] = q
+            if carrying:
+                pose = self.planner.fk(q)
+                d.qpos[adr:adr+3] = pose.translation() + pose.rotation_m() @ offset
+                mj.mju_mat2Quat(d.qpos[adr+3:adr+7], (pose.rotation_m() @ rel_rot).ravel())
+            mj.mj_forward(self.model, d)
+            self.contacts(d)
+
+    def tick(self):
+        if self.done:
+            raise MotionError("Attempt to step after termination")
+        _, _, term, trunc, info = self.env.step(to_env_action(self.action))
+        self.steps += 1
+        self.done = term or trunc
+        touched = self.contacts(self.data)
+        if self.require_open and not self.angle < self.right["open_angle"]:
+            raise MotionError(f"Lid lost at {self.angle:.3f} rad")
+        if trunc or (term and not (self.phase == "release" and info.get("success") and not touched)):
+            raise MotionError(f"Unexpected terminal: {term=} {trunc=} {touched=}")
+        return touched
+
+    def open_lid(self, actions, *, verify_steps=0):
+        if not len(actions):
+            raise MotionError("Empty right replay")
+        self.begin("right_replay")
+        n = self.right["stable_steps"]
+        tol = self.right["angle_tolerance"]
+        angles = []
+        self.open_frame = None
+        for i, right in enumerate(actions):
+            self.action[8:] = right
+            self.tick()
+            angles.append(self.angle)
+            if self.open_frame is None and self.angle < -0.8:
+                self.open_frame = i
+            if (self.right["stop_frame"] is None and i + 1 >= n and
+                    max(angles[-n:]) < self.right["open_angle"] and np.ptp(angles[-n:]) <= tol and
+                    np.max(np.ptp(actions[i+1-n:i+1], axis=0)) < 0.02):
+                break
+        self.begin("right_hold")
+        # Keep the last sent command, including the gripper, for the entire left motion.
+        hold = []
+        for _ in range(n):
+            self.tick()
+            hold.append(self.angle)
+        if max(hold) >= self.right["open_angle"] or np.ptp(hold) > tol:
+            raise MotionError(f"Unstable opening: min={min(angles):.3f}, hold={min(hold):.3f}..{max(hold):.3f}")
+        self.require_open = True
+        for _ in range(verify_steps):
+            self.tick()
+        print(f"[right] stable hold_frame={i} angle={self.angle:.3f}", flush=True)
+        return i
+
+    def move(self, name, path, grip, *, carrying=False):
+        self.begin(name)
+        for q in path:
+            self.action[:7], self.action[7] = q, grip
+            touched = self.tick()
+            if carrying and touched != self.pads:
+                raise MotionError("Lost two-pad grasp")
+        return touched
+
+    def pause(self, name, steps, grip, **kwargs):
+        return self.move(name, [self.action[:7].copy()] * steps, grip, **kwargs)
+
+    def run_left(self, *, lift_only=False):
+        if not lift_only and not self.require_open:
+            raise MotionError("Right arm must finish opening the lid before the left starts")
+        cfg = self.cfg
+        start = self.cube.xpos.copy()
+        site = self.site.xpos.copy()
+        height = site[2] + cfg["travel_height"] - start[2]
+        approach, descend, lift, rot = self.planner.pick(
+            self.action[:7].astype(float), start, self.cube.xmat.reshape(3, 3), height, self.screen)
+        self.move("approach", approach, 1.)
+        self.move("descend", descend, 1.)
+        self.pause("settle", cfg["settle_steps"], 1.)
+        touched = self.pause("grasp", cfg["close_hold_steps"], 0.)
+        if touched != self.pads:
+            raise MotionError(f"Missing grasp contacts: {touched}")
+        self.screen(lift, carrying=True)
+        self.move("lift", lift, 0., carrying=True)
+        self.pause("verify_lift", cfg["settle_steps"], 0., carrying=True)
+        if self.cube.xpos[2] - start[2] < cfg["min_lift_height"]:
+            raise MotionError("Insufficient lift")
+        if lift_only:
+            return
+        transfer, lower = self.plan_transfer(lift[-1], site, rot)
+        self.move("transfer", transfer, 0., carrying=True)
+        self.move("lower", lower, 0., carrying=True)
+        self.pause("settle_place", cfg["settle_steps"], 0., carrying=True)
+        self.begin("release")
+        self.action[7] = 1.
+        for _ in range(30):
+            self.tick()
+            if self.done:
+                return
+        raise MotionError("Released without native placement success")
+
+    def plan_transfer(self, seed, site, grasp_rot):
+        # The open lid and the frozen right wrist occupy different space per expert.
+        # Try the unchanged grasp first, then rotate during transit if necessary.
+        options = []
+        for yaw in np.deg2rad(self.cfg["place_yaw_fallback_deg"]):
+            c, s = np.cos(yaw), np.sin(yaw)
+            options.append(np.array([[c, s, 0.], [s, -c, 0.], [0., 0., -1.]]))
+        options.sort(key=lambda r: -np.trace(grasp_rot.T @ r))
+        errors = []
+        for rot in [grasp_rot, *options]:
+            try:
+                path, lower = self.planner.place(seed, self.cube.xpos, site, rot)
+                self.screen(path + lower, carrying=True)
+                print(f"[place] yaw={np.degrees(np.arctan2(rot[1,0], rot[0,0])):.1f} deg")
+                return path, lower
+            except MotionError as exc:
+                errors.append(str(exc))
+        raise MotionError(f"No clear placement path: {errors}")
