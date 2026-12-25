@@ -1,0 +1,12 @@
+lighting:
+  enabled: true
+  replace_scene_lights: true
+  # Keep the camera headlight. Aim back from the +X table edge toward the bases.
+  lights:
+    - name: front
+      type: directional
+      position: [2.1, 0.0, 1.82]
+      direction: [-1.6, 0.0, -1.0]
+      diffuse: [0.76, 0.76, 0.76]
+      specular: [0.05, 0.05, 0.05]
+      castshadow: true

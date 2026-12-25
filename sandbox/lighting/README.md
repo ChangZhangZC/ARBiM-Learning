@@ -12,6 +12,9 @@ python -m sandbox.lighting.environment --seed 42
 # 在同一初始条件下查看原始灯光
 python -m sandbox.lighting.environment --seed 42 --config sandbox/lighting/config/original.yaml
 
+# 前上方照向底座，保留投影
+python -m sandbox.lighting.environment --seed 42 --config sandbox/lighting/config/front.yaml
+
 # 自定义灯光，修改 YAML 后重启
 python -m sandbox.lighting.environment --config sandbox/lighting/config/custom.yaml
 
@@ -45,7 +48,7 @@ finally:
 ## 静态预览与对比
 
 ```bash
-# 对比五套光照，查看夹爪靠近方块时的阴影
+# 对比六套光照，查看夹爪靠近方块时的阴影
 python -m sandbox.lighting.compare --seed 42 --pose pregrasp
 
 # 在原生初始姿态对比两套光照
@@ -76,6 +79,9 @@ preview 在启动时读取配置。修改 YAML 后重新启动。Linux 无 DISPL
 | angled.yaml | 倾斜主光方向，观察阴影移动 |
 | studio.yaml | 一盏带投影主灯与两盏无投影补光灯 |
 | custom.yaml | 可编辑的方向光和聚光灯组合 |
+| front.yaml | 从工作台前上方（+X）朝基座（−X）斜向下照射，投影朝基座偏移 |
+
+front.yaml 的平行光方向为 `[-1.6, 0, -1]`，相对水平面向下约 32°。在水平桌面上，高出桌面 10 cm 的点沿 −X 投影约 16 cm。夹爪靠近桌面时仍有局部阴影。增大 X 分量的绝对值会让影子向基座移得更远，同时拉长方块和箱体的投影。
 
 - lighting.enabled 为 false 时保持原场景。
 - replace_scene_lights 默认 false，设为 true 会在副本内移除已有场景灯。headlight 单独设置。
