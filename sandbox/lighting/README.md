@@ -4,7 +4,7 @@
 
 ## 进入动态仿真场景
 
-在有桌面的终端执行第一条命令。默认加载 no_shadow.yaml，实际执行 reset 和 step，双臂保持初始关节目标，夹爪张开。拖动视角、滚轮缩放，在启动终端按 Ctrl+C 停止。这个入口不加载策略、不开启抓取、不采集训练轨迹。
+在有桌面的终端执行第一条命令。默认加载前光 front.yaml，保留投影，实际执行 reset 和 step，双臂保持初始关节目标，夹爪张开。拖动视角、滚轮缩放，在启动终端按 Ctrl+C 停止。这个入口不加载策略、不开启抓取、不采集训练轨迹。
 
 ```bash
 python -m sandbox.lighting.environment --seed 42
@@ -12,15 +12,15 @@ python -m sandbox.lighting.environment --seed 42
 # 在同一初始条件下查看原始灯光
 python -m sandbox.lighting.environment --seed 42 --config sandbox/lighting/config/original.yaml
 
-# 前上方照向底座，保留投影
-python -m sandbox.lighting.environment --seed 42 --config sandbox/lighting/config/front.yaml
+# 需要关闭投影时显式选择 no_shadow
+python -m sandbox.lighting.environment --seed 42 --config sandbox/lighting/config/no_shadow.yaml
 
 # 自定义灯光，修改 YAML 后重启
 python -m sandbox.lighting.environment --config sandbox/lighting/config/custom.yaml
 
 # 无桌面时，保存第 10 步的三路相机图像
 python -m sandbox.lighting.environment --headless --steps 10 \
-  --save-rgb outputs/sandbox/lighting/live_no_shadow
+  --save-rgb outputs/sandbox/lighting/live_front
 ```
 
 窗口使用 RCS 原生 GUI。Linux 下需要 DISPLAY，命令行入口为相机设置进程内 EGL。无窗口模式默认运行 30 步。--save-rgb 只在指定时写入最后一帧，同目录的 head.png、left_wrist.png、right_wrist.png 会被覆盖。--pose pregrasp 仅适用于下面的静态工具。
@@ -32,7 +32,6 @@ from sandbox.lighting.environment import create_lighting_env
 
 env = create_lighting_env(
     {"task": "hinge_chest", "headless": False, "frequency": 30, "realtime": True},
-    lighting_config="sandbox/lighting/config/no_shadow.yaml",
 )
 try:
     obs, info = env.reset(seed=42)
@@ -41,7 +40,7 @@ finally:
     env.close()
 ```
 
-工厂接受已有环境配置中的相机分辨率、频率、实时与异步控制选项，返回 Gymnasium 环境。显式 lighting_config 优先于 env_cfg 同名字段，两者均省略时保留原始光照。工厂默认 headless=True，调用方应在导入 MuJoCo/RCS 前选定渲染后端。
+工厂接受已有环境配置中的相机分辨率、频率、实时与异步控制选项，返回 Gymnasium 环境。显式 lighting_config 优先于 env_cfg 同名字段，两者均省略时使用 front.yaml。要保留原始光照，可指定 original.yaml 或在 env_cfg 中设置 lighting_config: null。工厂默认 headless=True，调用方应在导入 MuJoCo/RCS 前选定渲染后端。
 
 灯光在当前实例的模型编译前生效。no_shadow 只关闭已有光源的投影。新增灯光使用 RCS 固定单预设，保留其他视觉设置，在 MjSpec 中补齐灯名与开关等字段。没有 visual_randomization 接口的旧版本会尝试已有的 MjSpec 配置路径。始终保留 Gymnasium 包装，不写 XML、不修改全局注册表。
 
@@ -64,7 +63,7 @@ python -m sandbox.lighting.preview --headless --pose pregrasp \
   --config sandbox/lighting/config/no_shadow.yaml
 ```
 
-preview 在启动时读取配置。修改 YAML 后重新启动。Linux 无 DISPLAY 时自动使用无窗口模式，未指定 MUJOCO_GL 时选用 egl。窗口需要桌面与可用的 OpenGL 驱动。
+preview 默认使用 front.yaml，在启动时读取配置。修改 YAML 后重新启动。Linux 无 DISPLAY 时自动使用无窗口模式，未指定 MUJOCO_GL 时选用 egl。窗口需要桌面与可用的 OpenGL 驱动。
 
 默认姿态是 reset。pregrasp 仅用 RCS IK 在渲染副本中将左侧 TCP 放在方块中心上方 6 cm，尝试四个朝向。没有轨迹规划、碰撞验证或动作执行，不能用作控制指令或训练示范。IK 无解时换一个 seed 或使用 reset。
 

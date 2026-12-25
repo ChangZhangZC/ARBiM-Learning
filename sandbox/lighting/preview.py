@@ -2,13 +2,13 @@
 import time
 from pathlib import Path
 
-from .lighting import CONFIG, load_config
+from .lighting import DEFAULT_CONFIG, load_config
 from .scene import build_scene, options, output_dir, render, setup_gl, snapshot
 
 
 def main():
     parser = options(__doc__)
-    parser.add_argument("--config", type=Path, default=CONFIG / "custom.yaml")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Lighting preset (default: front.yaml)")
     parser.add_argument("--headless", action="store_true", help="Only save the three RGB frames")
     args = parser.parse_args()
     headless = setup_gl(args.headless)
