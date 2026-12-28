@@ -1,4 +1,4 @@
-"""World-frame, top-down Hinge Chest grasp. Uses the native RCS solver."""
+"""World-frame Hinge Chest grasp. Uses the native RCS solver."""
 import math
 
 import numpy as np
@@ -76,20 +76,25 @@ class Planner:
         dz = p0[2] - grasp[2]
         if dz <= self.cfg["pre_grasp_height"]:
             raise MotionError("Insufficient approach height")
-        # Finish XY and wrist alignment at the pre-grasp height. Z never stops there.
+        # Finish XY alignment at the pre-grasp height. Z never stops there.
         align = float(np.interp(1 - self.cfg["pre_grasp_height"] / dz,
                                 smooth(np.linspace(0, 1, 501)), np.linspace(0, 1, 501)))
         duration = max(1.875 * dz / self.cfg["speed"],
                        1.875 * self.cfg["pre_grasp_height"] / ((1 - align) * self.cfg["vertical_speed"]))
         errors = []
-        for rot in face_rotations(rotation, start.rotation_m()):
+        align_wrist = self.cfg.get("align_grasp_to_cube", False)
+        if type(align_wrist) is not bool:
+            raise ValueError("left.align_grasp_to_cube must be a boolean")
+        initial = start.rotation_m().copy()
+        candidates = face_rotations(rotation, initial) if align_wrist else [initial]
+        for rot in candidates:
             target = self.pose(translation=grasp, rotation=rot)
 
             def sample(t):
                 pose = start.interpolate(target, smooth(t / align))
                 p = pose.translation().copy()
                 p[2] = p0[2] - dz * smooth(t)
-                return self.pose(translation=p, rotation=pose.rotation_m())
+                return self.pose(translation=p, rotation=pose.rotation_m() if align_wrist else initial)
 
             try:
                 approach = self.curve(seed, sample, duration)

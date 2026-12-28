@@ -2,6 +2,7 @@
 seed: 42
 frequency: 30
 collection:
+  post_success_steps: 10  # extra control steps after the first successful release
   camera_resolution: [1280, 720]  # width, height before RGB resize
   storage_resolution: [224, 224]  # fixed expert dataset contract
 right:
@@ -12,6 +13,7 @@ right:
   stable_steps: 10
   angle_tolerance: 0.025
 left:
+  align_grasp_to_cube: false  # false keeps the initial TCP orientation through grasp
   use_expert_rotation: true
   expert_release_frame: null  # optional full-episode frame override
   allow_rotation_fallback: true

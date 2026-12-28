@@ -28,6 +28,10 @@ class Preview:
                          if self.model.body(i).name.startswith(("robotleft_", "gripperleft_", "left_"))}
         self.action = np.r_[obs["left"]["joints"], 1., obs["right"]["joints"], 1.].astype(np.float32)
         self.require_open = False
+        self.post_success_steps = config.get("collection", {}).get("post_success_steps", 10)
+        if type(self.post_success_steps) is not int or self.post_success_steps < 0:
+            raise ValueError("collection.post_success_steps must be a nonnegative integer")
+        self.first_success_step = None
         self.done = False
         self.steps = 0
         self.phase = "reset"
@@ -85,12 +89,20 @@ class Preview:
             self.on_frame(self.obs, command)
         self.obs, _, term, trunc, info = self.env.step(command)
         self.steps += 1
-        self.done = term or trunc
         touched = self.contacts(self.data)
         if self.require_open and not self.angle < self.right["open_angle"]:
             raise MotionError(f"Lid lost at {self.angle:.3f} rad")
-        if trunc or (term and not (self.phase == "release" and info.get("success") and not touched)):
-            raise MotionError(f"Unexpected terminal: {term=} {trunc=} {touched=}")
+        # Hinge Chest latches success and returns terminated=True on every
+        # subsequent step. Count from the first event, never restart the hold.
+        success = info.get("success", False)
+        if trunc or (term and not success) or (self.first_success_step is not None and not success):
+            raise MotionError(f"Unexpected terminal: {term=} {trunc=} {success=}")
+        if success:
+            if self.phase != "release" or touched:
+                raise MotionError("Success before release or cube still touching pads")
+            if self.first_success_step is None:
+                self.first_success_step = self.steps
+            self.done = self.steps - self.first_success_step >= self.post_success_steps
         return touched
 
     def open_lid(self, actions, *, verify_steps=0):
@@ -163,7 +175,11 @@ class Preview:
         self.action[7] = 1.
         for _ in range(30):
             self.tick()
-            if self.done:
+            if self.first_success_step is not None:
+                # Same right hold, left joints and open gripper. Use the normal
+                # observation/action recorder for each new physics step.
+                for _ in range(self.post_success_steps):
+                    self.tick()
                 return
         raise MotionError("Released without native placement success")
 
