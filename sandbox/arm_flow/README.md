@@ -27,3 +27,16 @@ python -m sandbox.arm_flow.train --config "$CFG" --output outputs/condition_flow
 双臂基线的每侧 Flow 都条件于 16D 状态历史。单臂组按时间帧切分，左侧取前 8 维，右侧取后 8 维，分别含 7 个关节和夹爪。每侧的腕部 RGB 仅供 DA3 提取该侧几何特征，不读头部 RGB。use_geometry_history 为 true 时对整段几何窗口建模，为 false 时仅对当前几何建模，两种模式均保留关节历史。
 
 训练后使用 `sandbox.arm_flow.local.LocalMonitor` 加载单臂模型。原双臂 GeometryMonitor 的条件维度不同，不能直接加载。不同模型应在同一留出集上分别标定阈值。
+
+## 单臂专家 NLL
+
+```bash
+python -m sandbox.arm_flow.plot_expert_nll \
+    --model-dir outputs/condition_flow/models_170bags_arm_local_8-8 \
+    --calibration-ids "170:200" \
+    --inference-stride 8 \
+    --dataset-root /data/chang/datasets/duobench/hinge_chest/lerobot_200Bags \
+    --output outputs/condition_flow/expert_nll_arm_local.png
+```
+
+使用训练时的同一数据集。蓝线来自模型记录的训练集，绿线来自留出的成功示范（示例为 170–199）。上下两图分别为左臂和右臂。输出 PNG 必须为新路径。该命令仅绘图，不拟合阈值。
