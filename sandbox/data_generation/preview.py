@@ -32,6 +32,24 @@ def read_config(args):
     return cfg
 
 
+def _scale_cube_xy(env, scale):
+    """Scale only this environment's cube sampler, once before the first reset."""
+    if type(scale) not in (float, int) or not 0 < scale <= 1:
+        raise ValueError("cube_xy_scale must be in (0, 1]")
+    if scale == 1:
+        return
+    from duobench.utils.helper_wrappers import RandomSquareObjsPos
+
+    layer = env
+    while layer is not None:
+        if isinstance(layer, RandomSquareObjsPos) and layer.obj_joint_names == ["HingeChest_black_box_joint"]:
+            layer.x_width *= scale
+            layer.y_width *= scale
+            return
+        layer = getattr(layer, "env", None)
+    raise RuntimeError("Hinge Chest cube sampler not found, cannot apply cube_xy_scale")
+
+
 def make_env(cfg, headless, *, camera_resolution=(320, 180)):
     if sys.platform.startswith("linux"):
         if not headless and not os.environ.get("DISPLAY"):
@@ -41,6 +59,11 @@ def make_env(cfg, headless, *, camera_resolution=(320, 180)):
                                    frequency=cfg["frequency"], async_control=True,
                                    camera_resolution=list(camera_resolution)))
     register_egl_cleanup()
+    try:
+        _scale_cube_xy(env, cfg.get("cube_xy_scale", 1.0))
+    except Exception:
+        env.close()
+        raise
     return env
 
 

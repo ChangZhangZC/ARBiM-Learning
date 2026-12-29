@@ -1,6 +1,7 @@
 # Sequential motion preview and collection. SI units, absolute joint commands at 30 Hz.
 seed: 42
 frequency: 30
+cube_xy_scale: 0.60  # 21 x 21 cm around the original center, 1.0 restores 35 x 35 cm
 collection:
   post_success_steps: 10  # extra control steps after the first successful release
   camera_resolution: [1280, 720]  # width, height before RGB resize
