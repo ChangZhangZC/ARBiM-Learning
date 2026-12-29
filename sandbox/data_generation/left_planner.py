@@ -19,16 +19,16 @@ def face_rotations(rotation, current):
 
 
 class Planner:
-    def __init__(self, env, cfg, hz):
+    def __init__(self, env, cfg, hz, *, arm="left"):
         from rcs._core.common import Pose
         self.pose = Pose
         self.cfg, self.hz = cfg, hz
-        self.robot = env.get_wrapper_attr("envs")["left"].get_wrapper_attr("robot")
+        self.robot = env.get_wrapper_attr("envs")[arm].get_wrapper_attr("robot")
         self.ik = self.robot.get_ik()
         self.offset = self.robot.get_config().tcp_offset
         self.lo, self.hi = np.asarray(self.robot.get_config().joint_limits)
         if self.ik is None:
-            raise MotionError("Missing left arm IK solver")
+            raise MotionError(f"Missing {arm} arm IK solver")
 
     def tcp(self):
         return self.robot.to_pose_in_world_coordinates(self.robot.get_cartesian_position())

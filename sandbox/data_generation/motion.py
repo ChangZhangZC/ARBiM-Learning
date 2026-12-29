@@ -16,6 +16,7 @@ class Preview:
         self.scratch = mj.MjData(self.model)
         self.cfg = config["left"]
         self.right = config["right"]
+        self.seed = config["seed"]
         self.planner = Planner(env, self.cfg, config["frequency"])
         self.joints = [self.model.joint(name).qposadr[0]
                        for name in self.planner.robot.get_config().joints]
@@ -105,6 +106,42 @@ class Preview:
             self.done = self.steps - self.first_success_step >= self.post_success_steps
         return touched
 
+    def shift_right_hold(self, radius_mm):
+        """Slide the final commanded TCP along the horizontal hinge axis once."""
+        # Independent stream, so changing the offset never changes cube or expert selection.
+        rng = np.random.default_rng([self.seed, 1])
+        mm = rng.uniform(-radius_mm, radius_mm)
+        joint_id = self.model.joint("HingeChest_chest_hinge").id
+        axis = self.data.xaxis[joint_id].copy()
+        axis[2] = 0.
+        norm = np.linalg.norm(axis)
+        if norm < 1e-6:
+            raise MotionError("No horizontal hinge direction")
+        delta = axis * (mm / (1000. * norm))
+        hz = self.planner.hz
+        planner = Planner(self.env, self.cfg, hz, arm="right")
+        q0 = self.action[8:15].astype(float)
+        start = planner.fk(q0)
+
+        def sample(t):
+            alpha = t**3 * (10 - 15*t + 6*t*t)
+            return planner.pose(translation=start.translation() + alpha * delta,
+                                rotation=start.rotation_m())
+
+        path = planner.curve(q0, sample, duration=10 / hz)
+        self.begin("right_offset")
+        print(f"[right] offset={mm:+.3f} mm delta_world_mm={(1000*delta).round(3)}", flush=True)
+        for q in path:
+            self.action[8:15] = q
+            self.tick()
+        self.begin("right_offset_hold")
+        angles = []
+        for _ in range(self.right["stable_steps"]):
+            self.tick()
+            angles.append(self.angle)
+        if np.ptp(angles) > self.right["angle_tolerance"]:
+            raise MotionError("Lid unstable after right offset")
+
     def open_lid(self, actions, *, verify_steps=0):
         if not len(actions):
             raise MotionError("Empty right replay")
@@ -124,7 +161,7 @@ class Preview:
                     np.max(np.ptp(actions[i+1-n:i+1], axis=0)) < 0.02):
                 break
         self.begin("right_hold")
-        # Keep the last sent command, including the gripper, for the entire left motion.
+        # Verify the original replay endpoint before any optional lateral shift.
         hold = []
         for _ in range(n):
             self.tick()
@@ -132,6 +169,8 @@ class Preview:
         if max(hold) >= self.right["open_angle"] or np.ptp(hold) > tol:
             raise MotionError(f"Unstable opening: min={min(angles):.3f}, hold={min(hold):.3f}..{max(hold):.3f}")
         self.require_open = True
+        if self.right.get("offset_mm", 0.) > 0:
+            self.shift_right_hold(self.right["offset_mm"])
         for _ in range(verify_steps):
             self.tick()
         print(f"[right] stable hold_frame={i} angle={self.angle:.3f}", flush=True)

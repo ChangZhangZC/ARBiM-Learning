@@ -25,7 +25,7 @@ def attempt(env, cfg, actions, reference, root, index):
     if not (run.done and run.phase == "release" and run.steps == len(episode.frames)):
         raise RuntimeError("Incomplete trajectory returned without a motion error")
     path = episode.save(root, index)
-    print(f"[saved] {path} seed={cfg['seed']} frames={run.steps}", flush=True)
+    print(f"[saved] {path} seed={cfg['seed']} expert={cfg['right']['episode_index']} frames={run.steps}", flush=True)
     return True
 
 
@@ -43,6 +43,23 @@ def progress(saved, goal, attempts, started, single_line):
     print(line, file=sys.stderr, end="\r" if single_line else "\n", flush=True)
 
 
+def expert_ids(tokens, available):
+    """Expand half-open ranges and individual IDs in the supplied order."""
+    ids = []
+    for token in tokens:
+        if ":" in token:
+            start, stop = map(int, token.split(":"))
+            if not 0 <= start < stop or stop - start > len(available):
+                raise ValueError(f"Invalid expert range: {token}")
+            ids.extend(range(start, stop))
+        else:
+            ids.append(int(token))
+    missing = set(ids).difference(available)
+    if missing:
+        raise ValueError(f"Unknown expert IDs: {sorted(missing)}")
+    return ids
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT)
@@ -51,7 +68,10 @@ def main():
     parser.add_argument("--episodes", type=int, default=50, help="Target successful episodes")
     parser.add_argument("--max-attempts", type=int, help="Default: five attempts per requested success")
     parser.add_argument("--seed", type=int, help="First scene seed, incremented on every attempt")
-    parser.add_argument("--expert-episodes", type=int, nargs="+", help="Sample from these expert IDs")
+    parser.add_argument("--expert-episodes", nargs="+", help="IDs or half-open ranges, e.g. 0:50")
+    parser.add_argument("--expert-order", choices=("cycle", "random"), default="cycle",
+                        help="Advance on every attempt, including discarded attempts")
+    parser.add_argument("--right-offset-mm", type=float, help="Uniform +/- TCP offset after opening (mm)")
     parser.add_argument("--verbose", action="store_true", help="Keep per-phase motion logs")
     args = parser.parse_args()
     limit = args.max_attempts if args.max_attempts is not None else 5 * args.episodes
@@ -61,8 +81,12 @@ def main():
     seed = cfg["seed"]
     if seed < 0 or type(cfg["frequency"]) is not int or cfg["frequency"] != 30:
         parser.error("Use a nonnegative seed and 30 Hz")
-    ids = args.expert_episodes or [cfg["right"]["episode_index"]]
     experts = Experts(cfg)
+    try:
+        ids = expert_ids(args.expert_episodes or [str(cfg["right"]["episode_index"])], experts.episodes())
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(f"[collection] experts={ids} order={args.expert_order} right_offset_mm={cfg['right']['offset_mm']}")
     rng = random.Random(seed)
     root = args.output.expanduser()
     if root.exists():
@@ -84,7 +108,8 @@ def main():
             with nullcontext() if args.verbose else open(os.devnull, "w") as sink:
                 for i in range(limit):
                     cfg["seed"] = seed + i
-                    ep = cfg["right"]["episode_index"] = rng.choice(ids)
+                    ep = ids[i % len(ids)] if args.expert_order == "cycle" else rng.choice(ids)
+                    cfg["right"]["episode_index"] = ep
                     # Keep warnings, exceptions and progress visible on stderr.
                     with nullcontext() if args.verbose else redirect_stdout(sink):
                         if ep not in cache:

@@ -22,6 +22,12 @@ def read_config(args):
     if args.seed is not None:
         cfg["seed"] = args.seed
     right, left = cfg["right"], cfg["left"]
+    offset = getattr(args, "right_offset_mm", None)
+    if offset is None:
+        offset = right.get("offset_mm", 0.)
+    if type(offset) not in (float, int) or not np.isfinite(offset) or offset < 0:
+        raise ValueError("right.offset_mm must be finite and nonnegative")
+    right["offset_mm"] = offset
     if not (-1.55 <= right["open_angle"] <= -0.8 and right["stable_steps"] >= 2
             and right["angle_tolerance"] > 0):
         raise ValueError("Invalid lid angle or stability window")
@@ -84,6 +90,7 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--dataset-root", type=Path)
     parser.add_argument("--episode", type=int)
+    parser.add_argument("--right-offset-mm", type=float, help="Uniform +/- TCP offset after opening (mm)")
     parser.add_argument("--stop-frame", type=int, help="Inclusive right-arm hold frame")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--mode", choices=["full", "left", "right"], default="full",
