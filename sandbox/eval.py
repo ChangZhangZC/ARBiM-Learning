@@ -2,12 +2,15 @@
 import argparse
 import os
 import sys
+from contextlib import contextmanager
 from unittest.mock import patch
 
 from sandbox.cube_sampling import scale_cube_xy
 
 
-def main():
+@contextmanager
+def front_scene():
+    """Apply sandbox scene options only while the selected native CLI runs."""
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--cube-xy-scale", type=float, default=0.6,
                         help="Cube XY side length relative to DuoBench (0 < scale <= 1, default 0.6)")
@@ -22,7 +25,6 @@ def main():
         os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
 
     from arbim.envs import duobench
-    from arbim.rollout import eval as rollout_eval
     from sandbox.lighting.environment import create_lighting_env, register_egl_cleanup
     from sandbox.lighting.lighting import DEFAULT_CONFIG
 
@@ -42,6 +44,12 @@ def main():
     # to the evaluation call and leave CLI, YAML, validation and rollout intact.
     with (patch.object(sys, "argv", [sys.argv[0], *remaining]),
           patch.object(duobench, "create_duobench_env", front_env)):
+        yield
+
+
+def main():
+    with front_scene():
+        from arbim.rollout import eval as rollout_eval
         rollout_eval.main()
 
 
