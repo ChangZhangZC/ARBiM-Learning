@@ -71,7 +71,7 @@ def main():
     parser.add_argument("--expert-episodes", nargs="+", help="IDs or half-open ranges, e.g. 0:50")
     parser.add_argument("--expert-order", choices=("cycle", "random"), default="cycle",
                         help="Advance on every attempt, including discarded attempts")
-    parser.add_argument("--right-offset-mm", type=float, help="Uniform +/- TCP offset after opening (mm)")
+    parser.add_argument("--right-offset-mm", type=float, help="Uniform +/- lateral TCP offset before lid contact (mm)")
     parser.add_argument("--verbose", action="store_true", help="Keep per-phase motion logs")
     args = parser.parse_args()
     limit = args.max_attempts if args.max_attempts is not None else 5 * args.episodes

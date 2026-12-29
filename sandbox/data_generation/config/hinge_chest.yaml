@@ -9,7 +9,7 @@ collection:
 right:
   root: /data/chang/datasets/duobench/hinge_chest/sim
   episode_index: 0
-  offset_mm: 0.0         # uniform +/- mm along the lid hinge after stable opening
+  offset_mm: 0.0         # uniform +/- mm along the hinge before contact, kept through opening
   stop_frame: null       # inclusive, null searches for a steady open segment
   open_angle: -1.20      # stricter than the benchmark's -0.8 rad
   stable_steps: 10

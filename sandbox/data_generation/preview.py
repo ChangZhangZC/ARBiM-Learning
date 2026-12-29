@@ -90,7 +90,7 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--dataset-root", type=Path)
     parser.add_argument("--episode", type=int)
-    parser.add_argument("--right-offset-mm", type=float, help="Uniform +/- TCP offset after opening (mm)")
+    parser.add_argument("--right-offset-mm", type=float, help="Uniform +/- lateral TCP offset before lid contact (mm)")
     parser.add_argument("--stop-frame", type=int, help="Inclusive right-arm hold frame")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--mode", choices=["full", "left", "right"], default="full",

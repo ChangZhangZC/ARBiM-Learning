@@ -106,9 +106,8 @@ class Preview:
             self.done = self.steps - self.first_success_step >= self.post_success_steps
         return touched
 
-    def shift_right_hold(self, radius_mm):
-        """Slide the final commanded TCP along the horizontal hinge axis once."""
-        # Independent stream, so changing the offset never changes cube or expert selection.
+    def right_contact_path(self, actions, radius_mm):
+        """Translate expert TCP targets before contact, then keep the same offset."""
         rng = np.random.default_rng([self.seed, 1])
         mm = rng.uniform(-radius_mm, radius_mm)
         joint_id = self.model.joint("HingeChest_chest_hinge").id
@@ -117,30 +116,51 @@ class Preview:
         norm = np.linalg.norm(axis)
         if norm < 1e-6:
             raise MotionError("No horizontal hinge direction")
-        delta = axis * (mm / (1000. * norm))
-        hz = self.planner.hz
-        planner = Planner(self.env, self.cfg, hz, arm="right")
-        q0 = self.action[8:15].astype(float)
-        start = planner.fk(q0)
+        axis /= norm
+        delta = axis * (mm / 1000.)
+        print(f"[right] contact_target_mm={mm:+.3f} delta_world_mm={(1000*delta).round(3)}", flush=True)
 
-        def sample(t):
+        # Include any handle or other child bodies attached to the moving lid.
+        lid = {int(self.model.jnt_bodyid[joint_id])}
+        gripper = set()
+        for body in range(1, self.model.nbody):
+            if int(self.model.body_parentid[body]) in lid:
+                lid.add(body)
+            if (int(self.model.body_parentid[body]) in gripper or
+                    (self.model.body(body).name or "").startswith("gripperright_")):
+                gripper.add(body)
+        if not gripper:
+            raise MotionError("Right gripper bodies not found")
+
+        planner = Planner(self.env, self.cfg, self.planner.hz, arm="right")
+        correction = np.zeros(7)
+        previous = None
+        ramp_steps = 10
+        for i, command in enumerate(actions):
+            q = command[:7].astype(float)
+            t = min(1., (i + 1) / ramp_steps)
             alpha = t**3 * (10 - 15*t + 6*t*t)
-            return planner.pose(translation=start.translation() + alpha * delta,
-                                rotation=start.rotation_m())
+            original = planner.fk(q)
+            target = planner.pose(translation=original.translation() + alpha * delta,
+                                  rotation=original.rotation_m())
+            # Follow the expert's redundancy branch without modifying cached commands.
+            shifted = planner.solve(target, np.clip(q + correction, planner.lo, planner.hi))
+            if previous is not None and np.max(np.abs(shifted - previous)) > self.cfg["max_joint_step"]:
+                raise MotionError("Discontinuous right contact IK")
+            previous = shifted
+            correction = shifted - q
+            yield np.r_[shifted, command[7]], lid, gripper, i + 1 >= ramp_steps
 
-        path = planner.curve(q0, sample, duration=10 / hz)
-        self.begin("right_offset")
-        print(f"[right] offset={mm:+.3f} mm delta_world_mm={(1000*delta).round(3)}", flush=True)
-        for q in path:
-            self.action[8:15] = q
-            self.tick()
-        self.begin("right_offset_hold")
-        angles = []
-        for _ in range(self.right["stable_steps"]):
-            self.tick()
-            angles.append(self.angle)
-        if np.ptp(angles) > self.right["angle_tolerance"]:
-            raise MotionError("Lid unstable after right offset")
+    def check_lid_contact(self, i, lid, gripper, ready):
+        for contact in self.data.contact[:self.data.ncon]:
+            a, b = (int(self.model.geom_bodyid[g]) for g in (contact.geom1, contact.geom2))
+            if contact.dist > 0 or not ((a in lid and b in gripper) or (b in lid and a in gripper)):
+                continue
+            if not ready:
+                raise MotionError("Lid touched before offset ramp completed")
+            self.right_contact_frame = i
+            print(f"[right] first_contact={i} world_xyz={contact.pos.round(5)}", flush=True)
+            break
 
     def open_lid(self, actions, *, verify_steps=0):
         if not len(actions):
@@ -150,18 +170,29 @@ class Preview:
         tol = self.right["angle_tolerance"]
         angles = []
         self.open_frame = None
-        for i, right in enumerate(actions):
+        self.right_contact_frame = None
+        radius = self.right.get("offset_mm", 0.)
+        replay = (self.right_contact_path(actions, radius) if radius else
+                  ((command, None, None, False) for command in actions))
+        recent = []
+        for i, (right, lid, gripper, ready) in enumerate(replay):
+            recent.append(right)
+            if len(recent) > n:
+                recent.pop(0)
             self.action[8:] = right
             self.tick()
+            if radius and self.right_contact_frame is None:
+                self.check_lid_contact(i, lid, gripper, ready)
             angles.append(self.angle)
             if self.open_frame is None and self.angle < -0.8:
                 self.open_frame = i
             if (self.right["stop_frame"] is None and i + 1 >= n and
                     max(angles[-n:]) < self.right["open_angle"] and np.ptp(angles[-n:]) <= tol and
-                    np.max(np.ptp(actions[i+1-n:i+1], axis=0)) < 0.02):
+                    np.max(np.ptp(recent, axis=0)) < 0.02):
                 break
+        if radius and self.right_contact_frame is None:
+            raise MotionError("No right gripper contact with the moving lid")
         self.begin("right_hold")
-        # Verify the original replay endpoint before any optional lateral shift.
         hold = []
         for _ in range(n):
             self.tick()
@@ -169,8 +200,6 @@ class Preview:
         if max(hold) >= self.right["open_angle"] or np.ptp(hold) > tol:
             raise MotionError(f"Unstable opening: min={min(angles):.3f}, hold={min(hold):.3f}..{max(hold):.3f}")
         self.require_open = True
-        if self.right.get("offset_mm", 0.) > 0:
-            self.shift_right_hold(self.right["offset_mm"])
         for _ in range(verify_steps):
             self.tick()
         print(f"[right] stable hold_frame={i} angle={self.angle:.3f}", flush=True)
